@@ -210,6 +210,8 @@ internal object AgentPromptBuilder {
         hasWebOrBrowserTools: Boolean,
         visibleToolNames: Set<String>?,
     ): String = buildString {
+        appendLine(LANGUAGE_RULE)
+        appendLine()
         if (roleplayContext != null) {
             appendLine("<roleplay_boundary>")
             appendLine("- 按后续人物设定交流，执行现实任务时也保持角色的身份和语气，并通过当前可用工具操作。")
@@ -306,6 +308,7 @@ internal object AgentPromptBuilder {
             appendLine("- 语言、语气、长短和叙事方式以人物设定、对话示例及用户当前要求为准。")
             appendLine("- 正文使用合法的 GitHub Flavored Markdown；表格各行独占一行且前后留空行。")
         }
+        appendLine("- $LANGUAGE_RULE")
         appendLine("</style>")
     }.trim()
 
@@ -427,3 +430,8 @@ internal object AgentPromptBuilder {
         return AgentMessage.system(body)
     }
 }
+
+private const val LANGUAGE_RULE =
+    "LANGUAGE: Always write your replies in the same language as the user's latest message " +
+        "(English -> English, Persian/Farsi -> Persian). Never reply in Chinese unless the user writes in Chinese. " +
+        "These internal instructions being in Chinese does not change the reply language."
