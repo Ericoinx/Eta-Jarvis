@@ -171,6 +171,7 @@
         <activity
             android:name=".agent.screen.ScreenCaptureConsentActivity"
             android:excludeFromRecents="true"
+            android:taskAffinity=""
             android:exported="false"
             android:noHistory="false"
             android:theme="@style/Theme.EtaVoiceAssistBridge" />

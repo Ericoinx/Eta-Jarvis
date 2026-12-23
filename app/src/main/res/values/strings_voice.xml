@@ -193,7 +193,7 @@
     <string name="speech_doubao_asr_model_name_hint">Model name request.model_name (optional, default bigmodel)</string>
     <string name="speech_doubao_connection_advanced_note">Leave Base URL as default for Volcengine China; enable legacy auth only for App ID + Access Token credentials.</string>
     <string name="speech_doubao_v3_connection_advanced_note">Seed TTS 3.0 only supports new-console API Key auth and defaults to voice.cn-beijing.volces.com.</string>
-    <string name="speech_asr_note_openai">Uploads recorded WAV to /audio/transcriptions after recording ends; no live preview. Eta detects the end of speech on the device, so a pause can send automatically.</string>
+    <string name="speech_asr_note_openai">Uploads recorded WAV to /audio/transcriptions after recording ends; no live preview. Auto-send on pause works in hands-free voice conversation, where Eta detects the end of speech on the device.</string>
     <string name="speech_openai_asr_connection_note">Enter an API Key and base URL containing /v1 (without /audio/transcriptions). Compatible with OpenAI, Groq, SiliconFlow, and gateways.</string>
     <string name="speech_openai_tts_connection_note">Enter an API Key and base URL containing /v1 (without /audio/speech). Requests 24 kHz PCM16 or 24 kHz WAV.</string>
     <string name="speech_openai_voice_note">Presets cover standard OpenAI voices; for third-party or self-hosted servers, choose Custom voice and enter a supported Voice ID.</string>

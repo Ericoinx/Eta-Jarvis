@@ -1297,7 +1297,7 @@
   <string name="speech_auto_send_title">Auto-send after pause</string>
   <string name="speech_auto_send_off">Off</string>
   <string name="speech_auto_send_seconds">%1$s s</string>
-  <string name="speech_auto_send_note">Applies to the assistant overlay only. Streaming services detect the pause themselves; for the others Eta detects it on the device. When you hold the microphone, it sends on release.</string>
+  <string name="speech_auto_send_note">Applies to the assistant overlay only. Streaming services detect the pause themselves; for the others Eta detects it on the device during a hands-free voice conversation. When you hold the microphone, it sends on release.</string>
   <string name="speech_refine_title">Smart correction</string>
   <string name="speech_refine_summary">Uses the current chat model to fix homophones and mixed Chinese–English terms. Adds a little latency and cost.</string>
   <string name="voice_release_to_send">Release to send, slide away to cancel</string>
@@ -1418,7 +1418,7 @@
   <string name="speech_tts_mimo">MIMO</string>
   <string name="speech_asr_deepseek">DeepSeek · Speech recognition</string>
   <string name="speech_tts_deepseek">DeepSeek</string>
-  <string name="speech_asr_note_deepseek">Returns text after recording ends; no live preview. Eta detects the end of speech on the device, so a pause can send automatically. Up to 120 s and 8 MiB per request; language is detected automatically.</string>
+  <string name="speech_asr_note_deepseek">Returns text after recording ends; no live preview. Auto-send on pause works in hands-free voice conversation, where Eta detects the end of speech on the device. Up to 120 s and 8 MiB per request; language is detected automatically.</string>
   <string name="speech_deepseek_asr_connection_note">Enter a DeepSeek API key; no OSS needed. If left blank and DeepSeek is configured as a model provider, its credentials are reused automatically.</string>
   <string name="speech_deepseek_asr_connection_note_with_provider">DeepSeek credentials were found in your model providers. Leave the API key blank to reuse them, or enter a separate key to override. No OSS needed.</string>
   <string name="speech_deepseek_tts_connection_note">Enter a DeepSeek API key; streaming speech synthesis is supported. If left blank and DeepSeek is configured as a model provider, its credentials are reused automatically.</string>
@@ -1443,7 +1443,7 @@
   <string name="speech_voice_chinese_male">Chinese male voice</string>
   <string name="speech_voice_english_female">English female voice</string>
   <string name="speech_voice_english_male">English male voice</string>
-  <string name="speech_asr_note_mimo">Returns text after recording ends; no live preview. Eta detects the end of speech on the device, so a pause can send automatically. When you hold to talk, it sends on release.</string>
+  <string name="speech_asr_note_mimo">Returns text after recording ends; no live preview. Auto-send on pause works in hands-free voice conversation, where Eta detects the end of speech on the device. When you hold to talk, it sends on release.</string>
   <string name="speech_mimo_asr_connection_note">Uses an API key from the MIMO open platform. For a custom address, enter the API base URL including /v1, without an endpoint path. No OSS needed.</string>
   <string name="speech_recognition_language">Recognition language</string>
   <string name="speech_language_auto">Detect automatically</string>
