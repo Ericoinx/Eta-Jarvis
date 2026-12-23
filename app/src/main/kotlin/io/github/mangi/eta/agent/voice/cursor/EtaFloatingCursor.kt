@@ -145,8 +145,7 @@ internal class EtaFloatingCursor(
         val cursor = layer ?: return
         val (px, py) = cursor.parkPoint()
         if (px < 0) return
-        val density = view.resources.displayMetrics.density
-        val centre = 12.5f * density
+        val centre = cursor.bodyOffset()
         params.x = (px + centre - params.width / 2f).roundToInt()
         params.y = (py + centre - params.height / 2f).roundToInt()
         runCatching { windowManager?.updateViewLayout(view, params) }
