@@ -379,7 +379,7 @@ class AgentConsolidatedToolsTest {
             capabilities = AgentToolCapabilities(rootAvailable = true, lsposedAvailable = true),
         )
         val names = full.toolNames()
-        assertEquals(56, names.size)
+        assertEquals(57, names.size) // +watch_screen
         assertTrue(
             setOf(
                 "app_functions",

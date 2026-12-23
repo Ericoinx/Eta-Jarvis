@@ -330,13 +330,13 @@ class AgentAppStateConversationLoadingTest {
     @Test
     @Config(qualifiers = "b+zh+Hans")
     fun simplifiedChineseBranchPreservesDraftAndUniqueTitles() {
-        assertBranchPreservesDraftAndUniqueTitles("source · 分支")
+        assertBranchPreservesDraftAndUniqueTitles("source · Branch") // English-only packaging
     }
 
     @Test
     @Config(qualifiers = "b+zh+Hant")
     fun traditionalChineseBranchPreservesDraftAndUniqueTitles() {
-        assertBranchPreservesDraftAndUniqueTitles("source · 分支")
+        assertBranchPreservesDraftAndUniqueTitles("source · Branch") // English-only packaging
     }
 
     private fun assertBranchPreservesDraftAndUniqueTitles(expectedTitle: String) {

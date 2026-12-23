@@ -181,8 +181,10 @@ internal class SpeechInputController(
                         } else {
                             begin()
                             val wav = withTimeout(65_000) {
-                                if (endpointSilenceMs > 0) {
-                                    // On-device end-of-speech detection for upload-style ASR providers.
+                                if (conversationMode && endpointSilenceMs > 0) {
+                                    // Continuous conversation only: on-device end-of-speech detection for
+                                    // upload-style ASR providers. Push-to-talk keeps the original
+                                    // finish-then-transcribe lifecycle.
                                     collectEndpointedSpeech(
                                         frames = audio.frames,
                                         vad = VoiceActivityDetector(

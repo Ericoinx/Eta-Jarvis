@@ -59,13 +59,13 @@ class AppStringsTest {
 
         applyLocale("zh-CN")
         assertEquals(
-            "Vertex AI 接口地址无效。",
+            "Invalid Vertex AI endpoint URL.",
             AppStrings.get(R.string.provider_url_vertex_invalid, "Vertex AI 接口地址无效。"),
         )
 
         applyLocale("zh-TW")
         assertEquals(
-            "Vertex AI 接口位址無效。",
+            "Invalid Vertex AI endpoint URL.",
             AppStrings.get(R.string.provider_url_vertex_invalid, "Vertex AI 接口地址无效。"),
         )
 

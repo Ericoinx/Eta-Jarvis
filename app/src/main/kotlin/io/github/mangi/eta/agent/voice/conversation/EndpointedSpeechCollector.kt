@@ -48,9 +48,12 @@ internal suspend fun collectEndpointedSpeech(
     val bytesPerMs = SpeechRecorder.RATE * 2 / 1000
     val start = ((vad.speechStartMs - preRollMs).coerceAtLeast(0L) * bytesPerMs).toInt()
         .coerceIn(0, pcm.size) and 1.inv()
-    AndroidAgentLogger.info(
-        "Eta voice VAD endpoint: audioMs=${pcm.size / bytesPerMs} speechStartMs=${vad.speechStartMs} " +
-            "trimmedMs=${start / bytesPerMs} endpointed=$endpointed",
-    )
+    // Logging is best-effort: plain JVM unit tests have no android.util.Log.
+    runCatching {
+        AndroidAgentLogger.info(
+            "Eta voice VAD endpoint: audioMs=${pcm.size / bytesPerMs} speechStartMs=${vad.speechStartMs} " +
+                "trimmedMs=${start / bytesPerMs} endpointed=$endpointed",
+        )
+    }
     return pcmToWav(if (start == 0) pcm else pcm.copyOfRange(start, pcm.size))
 }
