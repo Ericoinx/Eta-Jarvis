@@ -54,6 +54,20 @@ internal object ScreenFrameMath {
 
     /** Two frames this close are treated as the same picture (cursor-free noise, blinking caret). */
     const val CHANGE_FRACTION = 0.004f
+
+    /** Short edge of every live frame (Joyride's fixed pixel budget). */
+    const val CAPTURE_SHORT_EDGE = 540
+
+    /**
+     * Joyride's capture size: 540 px on the short edge, the long edge even and in the screen's aspect,
+     * the same pixel budget in both orientations (e.g. 1080x2408 -> 540x1204, 720x1280 -> 540x960).
+     */
+    fun captureSize(width: Int, height: Int): Pair<Int, Int> {
+        require(width > 0 && height > 0)
+        val half = CAPTURE_SHORT_EDGE / 2
+        val longEdge = half * maxOf(width, height) / minOf(width, height) * 2
+        return if (width > height) longEdge to CAPTURE_SHORT_EDGE else CAPTURE_SHORT_EDGE to longEdge
+    }
 }
 
 /** Counts accepted frames over a sliding one-second window. */

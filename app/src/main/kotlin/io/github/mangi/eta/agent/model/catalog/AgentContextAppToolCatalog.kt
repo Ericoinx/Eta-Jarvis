@@ -1,5 +1,6 @@
 package io.github.mangi.eta.agent.model.catalog
 
+import io.github.mangi.eta.agent.voice.conversation.VoiceConversationState
 import org.json.JSONArray
 import org.json.JSONObject
 import io.github.mangi.eta.agent.model.AgentScreenObservationContract
@@ -156,7 +157,10 @@ internal object AgentContextAppToolCatalog {
                         )
                 )
             )
-            .put(
+            // Live screen stream tool: only offered while a hands-free voice conversation runs,
+            // so ordinary chats keep the original tool list.
+            .apply {
+                if (VoiceConversationState.active) put(
                 AgentToolSchema.function(
                     name = "watch_screen",
                     description = "Look at the phone's main screen through the live screen stream (about 20 fps, provider-independent) without a new screenshot request. " +
@@ -197,7 +201,7 @@ internal object AgentContextAppToolCatalog {
                         )
                         .put("additionalProperties", false),
                 )
-            )
+            ) }
             .put(
                 AgentToolSchema.function(
                     name = "release_gui",

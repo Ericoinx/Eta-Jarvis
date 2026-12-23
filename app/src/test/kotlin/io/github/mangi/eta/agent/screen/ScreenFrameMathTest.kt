@@ -43,4 +43,14 @@ class ScreenFrameMathTest {
         repeat(40) { meter.mark(t); t += 50_000_000L }
         assertEquals(20f, meter.fps(t - 50_000_000L), 0.2f)
     }
+
+    @Test
+    fun captureSizeKeepsJoyridePixelBudget() {
+        assertEquals(540 to 1204, ScreenFrameMath.captureSize(1080, 2408))
+        assertEquals(540 to 960, ScreenFrameMath.captureSize(720, 1280))
+        assertEquals(1204 to 540, ScreenFrameMath.captureSize(2408, 1080))
+        val (w, h) = ScreenFrameMath.captureSize(1080, 2340)
+        assertEquals(0, w % 2)
+        assertEquals(0, h % 2)
+    }
 }

@@ -23,6 +23,7 @@ import io.github.mangi.eta.agent.overlay.AgentCursorEvents
 import io.github.mangi.eta.agent.screen.ScreenFrameHub
 import io.github.mangi.eta.agent.screen.ScreenFrameMath
 import io.github.mangi.eta.agent.screen.ScreenStreamService
+import io.github.mangi.eta.agent.voice.conversation.VoiceConversationState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
@@ -141,6 +142,30 @@ internal class GuiInteractionTools(
             else publishedObservation.get().copy(elements = after.elementObservation, coordinateSpace = after.coordinateSpace),
         )
         result.put("after", AgentAfterActionSummary.build(before, after))
+        // Voice conversation only: the next step already sees the result of this action, so the
+        // model does not need a separate observe_screen / watch_screen round.
+        var liveFrameId = -1L
+        val liveImage = if (visual != null && VoiceConversationState.active) {
+            runCatching {
+                // Captured after the action settled (never a frame from before the input).
+                runBlocking { ScreenFrameHub.cleanBitmap() }?.let { (frame, bitmap) ->
+                    liveFrameId = frame.sequence
+                    try {
+                        AgentImageCodec.fromLiveScreenBitmap(bitmap, source = "after_action_live_frame")
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
+                }
+            }.getOrNull()
+        } else null
+        checkCancellation()
+        if (liveImage != null) {
+            result.put(
+                "screen_image",
+                "Attached: live frame_id=$liveFrameId right after this action (settled, without Eta's cursor). " +
+                    "Use it directly; tap what you see with coordinate_space=normalized (0-999).",
+            )
+        }
         if (visual != null) {
             result.put(
                 "visual",
@@ -152,7 +177,7 @@ internal class GuiInteractionTools(
                     .put("frames", visual.frames),
             )
         }
-        return AgentModelClient.ToolResult(result.toString())
+        return AgentModelClient.ToolResult(result.toString(), images = listOfNotNull(liveImage))
     }
 
     fun tap(args: JSONObject): String {
@@ -479,6 +504,12 @@ internal class GuiInteractionTools(
         }
         val timeoutMs = args.optInt("timeout_ms", 3_000).coerceIn(200, 10_000).toLong()
         val includeImage = args.optBoolean("include_image", true)
+        if (!VoiceConversationState.active && !ScreenFrameHub.running) {
+            // Outside a voice conversation never trigger a screen-capture consent dialog.
+            return AgentModelClient.ToolResult(
+                errorResult("STREAM_UNAVAILABLE", "The live screen stream only runs during a voice conversation; use observe_screen"),
+            )
+        }
         val ready = runBlocking { ScreenStreamService.awaitRunning(requireContext(), STREAM_START_TIMEOUT_MS) }
         checkCancellation()
         if (!ready) {
@@ -518,7 +549,7 @@ internal class GuiInteractionTools(
         val captured = if (includeImage) runBlocking { ScreenFrameHub.cleanBitmap() } else null
         checkCancellation()
         val image = captured?.second?.let { bitmap ->
-            runCatching { AgentImageCodec.fromScreenBitmap(bitmap, source = "watch_screen") }.getOrNull()
+            runCatching { AgentImageCodec.fromLiveScreenBitmap(bitmap, source = "watch_screen") }.getOrNull()
                 .also { if (!bitmap.isRecycled) bitmap.recycle() }
         }
         val stats = ScreenFrameHub.stats.value
@@ -544,6 +575,7 @@ internal class GuiInteractionTools(
             .put("screen_width", screenWidth)
             .put("screen_height", screenHeight)
             .put("image_attached", image != null)
+            .put("frame_id", frame?.sequence ?: -1)
             .put(
                 "note",
                 "The image is the current screen without Eta's cursor. Point at it with coordinate_space=normalized (0-999); " +

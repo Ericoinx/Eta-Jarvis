@@ -298,6 +298,10 @@
     <string name="voice_conversation_notification_text">Listening for your next request. Tap the cursor or say \"stop\" to end.</string>
     <string name="voice_conversation_end">End conversation</string>
     <string name="voice_conversation_paused">Listening paused</string>
+    <string name="voice_conversation_still_working">Still working on it. Tap the cursor to stop.</string>
+    <string name="voice_live_screen_on">Live screen: %1$d fps · %2$dx%3$d</string>
+    <string name="voice_live_screen_off">Live screen off (screen capture not allowed). Using screenshots; press the power key again to allow.</string>
+    <string name="screen_stream_text_fps">Live screen: %1$d fps (new pictures: %2$d/s). Frames stay on this device until a request needs one.</string>
     <string name="voice_conversation_paused_hint">Press the power button to talk again, tap the cursor to end, or long-press it for the text panel.</string>
     <string name="voice_conversation_no_reply">No reply to read aloud. Listening again.</string>
     <string name="voice_conversation_run_failed">That did not work. Listening again.</string>

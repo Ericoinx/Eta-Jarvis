@@ -125,7 +125,12 @@ internal class EtaAssistantScreenContext(
         if (assistComplete && screenshotComplete) ready.complete(Unit)
     }
 
-    data class Snapshot(val text: String = "", val image: AgentModelClient.ModelImage? = null)
+    data class Snapshot(
+        val text: String = "",
+        val image: AgentModelClient.ModelImage? = null,
+        /** Voice conversation only: earlier live frames sent before [image]. */
+        val extraImages: List<AgentModelClient.ModelImage> = emptyList(),
+    )
 
     companion object {
         private const val MAX_ACTIVITIES = 4

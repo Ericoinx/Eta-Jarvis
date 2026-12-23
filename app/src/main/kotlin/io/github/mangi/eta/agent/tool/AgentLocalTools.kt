@@ -1,5 +1,7 @@
 package io.github.mangi.eta.agent.tool
 
+import io.github.mangi.eta.agent.screen.ScreenFrameHub
+import io.github.mangi.eta.agent.voice.conversation.VoiceConversationState
 import android.content.Context
 import android.view.Display
 import io.github.mangi.eta.EtaApp
@@ -210,6 +212,15 @@ internal class AgentLocalTools(
         }
     }
 
+    /**
+     * Voice conversation only: a gesture aimed with normalized coordinates at the attached live frame
+     * needs no UI-tree observation, so it is not sent back for an extra observe_screen round.
+     */
+    private fun isLiveFramePointCall(args: JSONObject): Boolean =
+        VoiceConversationState.active && ScreenFrameHub.running &&
+            args.optString("coordinate_space").trim().equals("normalized", ignoreCase = true) &&
+            !args.has("index")
+
     private fun executeLocal(
         toolCall: AgentModelClient.ToolCall,
         guiGeneration: Long?,
@@ -244,7 +255,7 @@ internal class AgentLocalTools(
             memoryToolPermissionError(effectiveName)?.let { return@runCatching it }
             if (guiGeneration != null && !guiTools.matchesGeneration(guiGeneration)) {
                 guiTools.clearObservation()
-                if (AgentToolRequirements.requiresFreshObservation(effectiveName)) {
+                if (AgentToolRequirements.requiresFreshObservation(effectiveName) && !isLiveFramePointCall(args)) {
                     return@runCatching textResult(
                         errorResult(
                             "NO_OBSERVATION",

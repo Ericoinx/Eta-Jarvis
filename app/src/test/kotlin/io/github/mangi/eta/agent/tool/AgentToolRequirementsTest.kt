@@ -19,7 +19,8 @@ class AgentToolRequirementsTest {
             .also { ImageGenToolCatalog.appendTo(it) }
         val executionOnly = setOf("input_text", "replace_text", "clear_text", "paste_text") +
             AgentConsolidatedTools.legacyToolNames
-        assertEquals(AgentToolRequirements.toolNames - executionOnly, tools.names())
+        // watch_screen is only offered while a hands-free voice conversation runs.
+        assertEquals(AgentToolRequirements.toolNames - executionOnly - "watch_screen", tools.names())
         executionOnly.forEach { name -> assertFalse("$name 仅保留执行兼容，不再向模型暴露", name in tools.names()) }
         assertEquals(tools.length(), tools.names().size)
         assertFalse(tools.toString().contains("rootRequirement"))

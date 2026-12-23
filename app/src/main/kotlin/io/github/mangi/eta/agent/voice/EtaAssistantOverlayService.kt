@@ -77,6 +77,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,6 +110,7 @@ import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.media.AgentImageCodec
 import io.github.mangi.eta.agent.overlay.toolDisplayName
 import io.github.mangi.eta.agent.screen.ScreenFrameHub
+import io.github.mangi.eta.agent.screen.ScreenFrameMath
 import io.github.mangi.eta.agent.screen.ScreenStreamService
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
@@ -169,6 +174,11 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     private var listenStartedAt = 0L
     private var interruptionJob: Job? = null
     private var screenOffReceiver: BroadcastReceiver? = null
+    /** Screen went off while a run was working: end the conversation once that run finishes. */
+    private var endConversationAfterRun = false
+    /** Live frame captured at the end of speech, prepared while the speech is transcribed. */
+    private var pendingScreen: Deferred<EtaAssistantScreenContext.Snapshot>? = null
+    private var streamStatusJob: Job? = null
     private val cursor by lazy {
         EtaFloatingCursor(this, onTap = ::onCursorTap, onLongPress = ::openConversationPanel)
     }
@@ -468,9 +478,11 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 "stream=${settings.voiceScreenStream} a11y=${AgentAccessibilityService.current() != null}",
         )
         captureWakeSnapshot(entryScreenContext)
+        endConversationAfterRun = false
         if (settings.voiceScreenStream) {
             startedScreenStream = !ScreenFrameHub.running
             ScreenStreamService.ensureRunning(this)
+            reportScreenStreamStatus()
         }
         startConversationListening(quiet = false)
         return true
@@ -488,6 +500,20 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
 
     /** Power button pressed again during a conversation: barge in and listen right away. */
     private fun rewakeConversation(screenContextId: String?) {
+        if (speechSettings?.voiceScreenStream == true && !ScreenFrameHub.running) {
+            // The live screen did not start (consent dismissed): a new press asks again.
+            startedScreenStream = true
+            ScreenStreamService.ensureRunning(this)
+            reportScreenStreamStatus()
+        }
+        if (activeRunId != null) {
+            // Only an explicit stop (tap on the cursor) cancels a working run. A second or duplicate
+            // power-key event must not throw away the answer the user is waiting for.
+            EtaAssistantScreenContexts.release(screenContextId)
+            AndroidAgentLogger.info("Eta voice conversation rewake ignored: run still working")
+            cursor.caption(getString(R.string.voice_conversation_still_working), 3_000L)
+            return
+        }
         if (entryScreenContext?.id != screenContextId) {
             EtaAssistantScreenContexts.release(entryScreenContext?.id)
             entryScreenContext = EtaAssistantScreenContexts.find(screenContextId)
@@ -530,6 +556,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             speechLevel = 0f
             speechHeld = false
             listenStartedAt = SystemClock.uptimeMillis()
+            rememberListenFrame()
             speechInput.start(holdToTalk = false)
         }
     }
@@ -543,6 +570,10 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 }
             EtaSpeechPhase.RECOGNIZING -> if (conversationStage == VoiceStage.LISTENING) {
                 setConversationStage(VoiceStage.RECOGNIZING)
+                // End of speech: grab the freshest cursor-free frame now, while the speech is
+                // being transcribed, so the turn starts with the screen as it was when the user spoke.
+                pendingScreen?.cancel()
+                pendingScreen = scope.async(Dispatchers.IO) { liveScreenSnapshot() }
             }
             EtaSpeechPhase.IDLE -> {
                 if (!expectingSpeech) return
@@ -620,6 +651,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
 
     private fun onConversationUtterance(text: String) {
+        AndroidAgentLogger.info("Eta voice conversation transcript received chars=${text.length}")
         expectingSpeech = false
         consecutiveSpeechFailures = 0
         silentRestarts = 0
@@ -637,6 +669,11 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
 
     private fun onConversationRunFinished(messageId: String, result: AgentRuntimeWire.RunResult) {
+        if (endConversationAfterRun) {
+            AndroidAgentLogger.info("Eta voice conversation ended after run: screen off")
+            endConversation()
+            return
+        }
         val content = result.content.trim()
         if (result.ok && content.isNotEmpty()) {
             speakConversationReply(messageId, content)
@@ -788,6 +825,13 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         if (startedScreenStream) ScreenStreamService.stop(this)
         startedScreenStream = false
         conversationSnapshot = null
+        pendingScreen?.cancel()
+        pendingScreen = null
+        listenFrame?.second?.recycle()
+        listenFrame = null
+        streamStatusJob?.cancel()
+        streamStatusJob = null
+        endConversationAfterRun = false
         AndroidAgentLogger.info("Eta voice conversation ended")
     }
 
@@ -796,8 +840,18 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action == Intent.ACTION_SCREEN_OFF && conversationActive) {
-                    AndroidAgentLogger.info("Eta voice conversation ended: screen off")
-                    endConversation()
+                    if (activeRunId != null) {
+                        // Do not cancel the working run; stop listening and end once it finishes.
+                        AndroidAgentLogger.info("Eta voice conversation: screen off, finishing the running task first")
+                        endConversationAfterRun = true
+                        expectingSpeech = false
+                        listenJob?.cancel()
+                        interruptionJob?.cancel()
+                        speechInput.cancel()
+                    } else {
+                        AndroidAgentLogger.info("Eta voice conversation ended: screen off")
+                        endConversation()
+                    }
                 }
             }
         }
@@ -815,23 +869,89 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
      * turn after a power-button press, otherwise a fresh cursor-free frame from the live stream
      * (or Eta's accessibility screenshot, which also excludes Eta's own overlays).
      */
-    private suspend fun conversationScreen(): EtaAssistantScreenContext.Snapshot {
+    private suspend fun conversationScreen(
+        prefetched: Deferred<EtaAssistantScreenContext.Snapshot>?,
+    ): EtaAssistantScreenContext.Snapshot {
+        var wake: EtaAssistantScreenContext.Snapshot? = null
         if (useWakeSnapshot) {
             useWakeSnapshot = false
-            val wake = conversationSnapshot ?: entryScreenContext?.snapshot()
+            wake = conversationSnapshot ?: entryScreenContext?.snapshot()
             conversationSnapshot = null
-            if (wake != null && (wake.image != null || wake.text.isNotBlank())) return wake
         }
-        return withContext(Dispatchers.IO) { liveScreenSnapshot() }
+        // The frame taken at the end of speech is the freshest view of what the user means.
+        val live = prefetched?.let { runCatching { it.await() }.getOrNull() }
+            ?: withContext(Dispatchers.IO) { liveScreenSnapshot() }
+        if (live.image != null) return live
+        if (wake != null && (wake.image != null || wake.text.isNotBlank())) {
+            return EtaAssistantScreenContext.Snapshot(
+                text = wake.text.trimEnd() + "\n" + VOICE_TURN_SCREEN_RULE,
+                image = wake.image,
+            )
+        }
+        return live
+    }
+
+    /** Shows on the cursor whether the live screen stream runs, so a declined consent is visible. */
+    private fun reportScreenStreamStatus() {
+        streamStatusJob?.cancel()
+        streamStatusJob = scope.launch(Dispatchers.Main.immediate) {
+            val started = withTimeoutOrNull(STREAM_STATUS_WAIT_MS) {
+                while (!(ScreenFrameHub.running && ScreenFrameHub.latestFrame != null)) delay(100)
+                true
+            } == true
+            if (!conversationActive) return@launch
+            if (started) {
+                delay(1_000)
+                val stats = ScreenFrameHub.stats.value
+                val fps = stats.fps.roundToInt()
+                AndroidAgentLogger.info(
+                    "Eta voice conversation live screen on fps=$fps content_fps=${stats.contentFps} size=${stats.width}x${stats.height}",
+                )
+                if (conversationStage == VoiceStage.LISTENING) {
+                    cursor.caption(getString(R.string.voice_live_screen_on, fps, stats.width, stats.height), 3_000L)
+                }
+            } else {
+                val reason = ScreenFrameHub.stats.value.error ?: "not_started"
+                AndroidAgentLogger.warn("Eta voice conversation live screen off reason=$reason")
+                cursor.caption(getString(R.string.voice_live_screen_off), 5_000L)
+            }
+        }
+    }
+
+    /** Screen when listening began (Skytaps-style burst: an earlier keyframe if the screen moved). */
+    @Volatile private var listenFrame: Pair<IntArray, android.graphics.Bitmap>? = null
+
+    private fun rememberListenFrame() {
+        val frame = ScreenFrameHub.latestFrame
+        if (frame == null || !ScreenFrameHub.running) return
+        val previous = listenFrame
+        if (previous != null && !ScreenFrameMath.changed(previous.first, frame.signature)) return
+        val bitmap = frame.toBitmap() ?: return
+        listenFrame = frame.signature to bitmap
+        previous?.second?.recycle()
     }
 
     private suspend fun liveScreenSnapshot(): EtaAssistantScreenContext.Snapshot {
         val started = SystemClock.uptimeMillis()
         var source = "none"
         var bitmap: android.graphics.Bitmap? = null
+        var frameStamp: String? = null
+        var earlier: AgentModelClient.ModelImage? = null
         if (ScreenFrameHub.running) {
-            bitmap = ScreenFrameHub.cleanBitmap(LIVE_FRAME_TIMEOUT_MS)?.second
-            if (bitmap != null) source = "live_stream"
+            val clean = ScreenFrameHub.cleanBitmap(LIVE_FRAME_TIMEOUT_MS)
+            bitmap = clean?.second
+            if (clean != null) {
+                source = "live_stream"
+                val stats = ScreenFrameHub.stats.value
+                frameStamp = "frame_id=${clean.first.sequence}, ${clean.first.width}x${clean.first.height}, " +
+                    "age ${SystemClock.uptimeMillis() - clean.first.uptimeMs} ms, stream ${stats.fps.roundToInt()} fps"
+                val start = listenFrame
+                if (start != null && ScreenFrameMath.changed(start.first, clean.first.signature) && !start.second.isRecycled) {
+                    earlier = runCatching {
+                        AgentImageCodec.fromLiveScreenBitmap(start.second, source = "assistant_live_screen_earlier")
+                    }.getOrNull()
+                }
+            }
         }
         val service = AgentAccessibilityService.current()
         if (bitmap == null && service != null) {
@@ -839,7 +959,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             if (bitmap != null) source = "accessibility"
         }
         val image = bitmap?.let { frame ->
-            runCatching { AgentImageCodec.fromScreenContextBitmap(frame, source = "assistant_live_screen") }
+            runCatching { AgentImageCodec.fromLiveScreenBitmap(frame, source = "assistant_live_screen") }
                 .getOrNull()
                 .also { if (!frame.isRecycled) frame.recycle() }
         }
@@ -852,9 +972,14 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             appendLine("Current screen captured at Unix ms ${System.currentTimeMillis()} during a hands-free voice conversation (Eta's own cursor is not in the image).")
             if (!foreground.isNullOrBlank()) appendLine("Foreground app: $foreground")
             appendLine(if (image != null) "A screenshot of the current screen is attached." else "No screenshot was available.")
+            if (frameStamp != null) appendLine("Live frame: $frameStamp.")
+            if (earlier != null && image != null) {
+                appendLine("The screen changed while the user spoke: the first image is the screen when they started, the last image is now.")
+            }
+            appendLine(VOICE_TURN_SCREEN_RULE)
             append("The user is speaking; keep spoken replies short and natural.")
         }
-        return EtaAssistantScreenContext.Snapshot(text, image)
+        return EtaAssistantScreenContext.Snapshot(text, image, extraImages = listOfNotNull(earlier.takeIf { image != null }))
     }
 
     private fun showWindow() {
@@ -1026,6 +1151,9 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         playback.stop()
         val capture = entryScreenContext
         val conversationTurn = conversationActive
+        val prefetchedScreen = if (conversationTurn) pendingScreen else null
+        pendingScreen = null
+        firstTextLogged = false
         inputText.clearText()
         activeRunId = UUID.randomUUID().toString()
         val runId = activeRunId ?: return
@@ -1040,11 +1168,11 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         runJob = scope.launch {
             val speechConfig = if (fromSpeech) SpeechSettingsRepository.settings() else null
             val screen = if (conversationTurn) {
-                conversationScreen()
+                conversationScreen(prefetchedScreen)
             } else {
                 capture?.snapshot() ?: EtaAssistantScreenContext.Snapshot()
             }
-            val runImages = listOfNotNull(screen.image)
+            val runImages = screen.extraImages + listOfNotNull(screen.image)
             val config = AgentModelClient.loadConfig()
             val payload = AgentExternalArchivePayload(
                 userText = normalized,
@@ -1146,8 +1274,23 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 flushPendingDelta(runId)
                 uiState = projectRuntimeEvent(runId, event, uiState)
             }
+            if (conversationActive && !conversationPanelOpen && event is AgentEvent.AssistantBlockDelta &&
+                event.kind == AgentEvent.AssistantBlockKind.TEXT
+            ) {
+                // Streaming output: show the reply on the cursor bubble as it arrives.
+                val text = uiState.messages.filterIsInstance<AgentMessageUi>().lastOrNull()?.content.orEmpty()
+                if (text.isNotBlank()) {
+                    if (!firstTextLogged) {
+                        firstTextLogged = true
+                        AndroidAgentLogger.info("Eta voice conversation first reply text shown")
+                    }
+                    cursor.caption(SpeechText.readable(text).takeLast(180), 6_000L)
+                }
+            }
         }
     }
+
+    private var firstTextLogged = false
 
     private fun flushPendingDelta(runId: String) {
         deltaFlushJob?.cancel()
@@ -1450,6 +1593,13 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         private const val MAX_SPEECH_FAILURES = 3
         private const val SPEECH_RETRY_DELAY_MS = 1_500L
         private const val LIVE_FRAME_TIMEOUT_MS = 700L
+        private const val STREAM_STATUS_WAIT_MS = 12_000L
+        /** Voice-turn rule: the attached frame is the live screen; act on it instead of searching. */
+        private const val VOICE_TURN_SCREEN_RULE =
+            "The attached image is the user's live screen right now. Act on it directly. " +
+                "For 'this/here/that' questions, answer from the image. " +
+                "Don't search apps, memory, or location unless the user asks. " +
+                "To tap something you see, use coordinate_space=normalized (0-999) on this image."
         internal const val FRESH_ENTRY_COALESCE_WINDOW_MS = 5_000L
         private val mainHandler = Handler(Looper.getMainLooper())
 

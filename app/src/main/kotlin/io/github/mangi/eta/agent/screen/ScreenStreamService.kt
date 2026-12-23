@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.view.WindowManager
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
 import kotlin.math.max
@@ -94,9 +95,10 @@ class ScreenStreamService : Service() {
         }, handler)
 
         val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-        val scale = minOf(1f, MAX_LONG_EDGE.toFloat() / max(bounds.width(), bounds.height()))
-        val width = ((bounds.width() * scale).roundToInt() / 2) * 2
-        val height = ((bounds.height() * scale).roundToInt() / 2) * 2
+        // Joyride's fixed pixel budget: 540 px short edge, even dimensions, never shrunk under load
+        // (frames are dropped instead), so coordinates always map back to the screen linearly.
+        val (width, height) = ScreenFrameMath.captureSize(bounds.width(), bounds.height())
+        val scale = width.toFloat() / bounds.width()
         val dpi = max(120, (resources.displayMetrics.densityDpi * scale).roundToInt())
         val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
         reader = imageReader
@@ -116,6 +118,43 @@ class ScreenStreamService : Service() {
             return
         }
         ScreenFrameHub.onStarted(width, height, SOURCE)
+        handler.postDelayed(statusTick, STATUS_INTERVAL_MS)
+        sampleOrigin = SystemClock.uptimeMillis()
+        sampleIndex = 0L
+        handler.post(sampleTick)
+    }
+
+    private var sampleOrigin = 0L
+    private var sampleIndex = 0L
+
+    /** Drift-free 20 Hz sampler (every 50 ms) on the capture thread. */
+    private val sampleTick = object : Runnable {
+        override fun run() {
+            if (projection == null) return
+            ScreenFrameHub.sample(System.nanoTime())
+            val looper = thread?.looper ?: return
+            sampleIndex++
+            var next = sampleOrigin + sampleIndex * SAMPLE_INTERVAL_MS
+            val now = SystemClock.uptimeMillis()
+            if (next < now) {
+                // Thread was busy: skip missed ticks instead of bursting.
+                sampleIndex = (now - sampleOrigin) / SAMPLE_INTERVAL_MS + 1
+                next = sampleOrigin + sampleIndex * SAMPLE_INTERVAL_MS
+            }
+            Handler(looper).postAtTime(this, next)
+        }
+    }
+
+    /** Keeps the ongoing notification showing the real frame rate. */
+    private val statusTick = object : Runnable {
+        override fun run() {
+            if (projection == null) return
+            val fps = ScreenFrameHub.stats.value.fps.roundToInt()
+            runCatching {
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(fps))
+            }
+            thread?.looper?.let { Handler(it).postDelayed(this, STATUS_INTERVAL_MS) }
+        }
     }
 
     private fun onImage(source: ImageReader, width: Int, height: Int) {
@@ -171,7 +210,7 @@ class ScreenStreamService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(): Notification {
+    private fun notification(fps: Int? = null): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(
@@ -188,11 +227,16 @@ class ScreenStreamService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(AppStrings.get(R.string.screen_stream_title, "Eta is viewing the screen"))
             .setContentText(
-                AppStrings.get(
-                    R.string.screen_stream_text,
-                    "Live frames for the voice assistant. They stay on this device until a request needs one.",
-                ),
+                if (fps != null) {
+                    getString(R.string.screen_stream_text_fps, fps, ScreenFrameHub.stats.value.contentFps.roundToInt())
+                } else {
+                    AppStrings.get(
+                        R.string.screen_stream_text,
+                        "Live frames for the voice assistant. They stay on this device until a request needs one.",
+                    )
+                },
             )
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .addAction(
@@ -211,10 +255,13 @@ class ScreenStreamService : Service() {
         private const val CHANNEL = "eta_screen_stream"
         private const val NOTIFICATION_ID = 4207
         private const val SOURCE = "media_projection"
-        /** Long edge cap keeps a 20 fps copy cheap on 1080p+ phones (e.g. 1080x2400 -> 576x1280). */
-        const val MAX_LONG_EDGE = 1280
-        /** 45 ms lets a 60 Hz display deliver every third frame, i.e. 20 fps. */
-        private const val MIN_INTERVAL_NANOS = 45_000_000L
+        private const val STATUS_INTERVAL_MS = 2_000L
+        /** Content frames are copied at most 30 times a second (Joyride MAX_FPS); extra ones are dropped. */
+        const val MAX_CONTENT_FPS = 30
+        /** 32 ms: a 60 Hz display delivers every second frame (30 fps); never shrink resolution instead. */
+        private const val MIN_INTERVAL_NANOS = 32_000_000L
+        /** Fixed sampling clock of the newest frame. */
+        private const val SAMPLE_INTERVAL_MS = 1_000L / ScreenFrameHub.TARGET_FPS
 
         @Volatile
         private var requestPendingUptime = 0L
@@ -228,17 +275,40 @@ class ScreenStreamService : Service() {
             val now = SystemClock.uptimeMillis()
             if (now - requestPendingUptime < REQUEST_DEBOUNCE_MS) return false
             requestPendingUptime = now
-            return runCatching {
+            val app = context.applicationContext
+            if (RootAccess.isGranted && !rootGrantTried) {
+                // Rooted phone: allow PROJECT_MEDIA once, so Android hands out capture without a dialog
+                // (the system consent activity auto-approves an app that holds this app-op).
+                rootGrantTried = true
+                Thread({
+                    val ok = runCatching {
+                        val process = ProcessBuilder("su", "-c", "appops set ${app.packageName} PROJECT_MEDIA allow")
+                            .redirectErrorStream(true).start()
+                        process.waitFor(4, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0
+                    }.getOrDefault(false)
+                    AndroidAgentLogger.info("EtaScreenStream root PROJECT_MEDIA pre-grant ok=$ok")
+                    launchConsent(app)
+                }, "EtaScreenStreamGrant").start()
+                return false
+            }
+            launchConsent(app)
+            return false
+        }
+
+        private fun launchConsent(context: Context) {
+            runCatching {
                 context.startActivity(
                     Intent(context, ScreenCaptureConsentActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
                 )
-                false
-            }.getOrElse {
+            }.onFailure {
                 AndroidAgentLogger.warn("EtaScreenStream consent launch failed: type=${it.javaClass.simpleName}")
-                false
+                ScreenFrameHub.onStopped("consent_launch_failed")
             }
         }
+
+        @Volatile
+        private var rootGrantTried = false
 
         /** Starts (if needed) and waits up to [timeoutMs] for the first frame. */
         suspend fun awaitRunning(context: Context, timeoutMs: Long): Boolean {

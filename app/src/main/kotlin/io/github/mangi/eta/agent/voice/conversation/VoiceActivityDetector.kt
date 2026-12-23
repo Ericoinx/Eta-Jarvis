@@ -85,7 +85,10 @@ internal class VoiceActivityDetector(
                 silenceRunMs = 0
                 return Event.SPEECH_STARTED
             }
-            if (noSpeechTimeoutMs > 0 && elapsedMs >= noSpeechTimeoutMs) return Event.NO_SPEECH_TIMEOUT
+            // Never restart the microphone while a word may be starting (it would clip it).
+            if (noSpeechTimeoutMs > 0 && elapsedMs >= noSpeechTimeoutMs && voicedRunMs == 0) {
+                return Event.NO_SPEECH_TIMEOUT
+            }
             return Event.NONE
         }
         silenceRunMs = if (voiced) 0 else silenceRunMs + FRAME_MS

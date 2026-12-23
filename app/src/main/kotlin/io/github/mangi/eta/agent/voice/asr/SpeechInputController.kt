@@ -108,6 +108,8 @@ internal class SpeechInputController(
                 val endpointSilenceMs = when {
                     !automaticEndpoint || holdToTalk -> 0
                     conversationMode && config.autoSendSilenceMs <= 0 -> SpeechSettings.CONVERSATION_FALLBACK_SILENCE_MS
+                    // Natural mid-sentence pauses (e.g. in Persian) must not cut the utterance.
+                    conversationMode -> maxOf(config.autoSendSilenceMs, SpeechSettings.CONVERSATION_MIN_SILENCE_MS)
                     else -> config.autoSendSilenceMs
                 }
                 val audio = createRecorder()

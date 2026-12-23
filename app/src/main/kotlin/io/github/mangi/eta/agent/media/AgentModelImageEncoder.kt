@@ -22,6 +22,9 @@ import kotlin.math.sqrt
 
 internal const val MAX_SCREEN_IMAGE_BYTES = 32 * 1024 * 1024
 internal const val CHAT_PREVIEW_MAX_LONG_EDGE = 1_920
+/** Live voice frames keep the stream's 540 px short edge (Joyride); JPEG quality as Skytaps (58-60). */
+internal const val LIVE_SCREEN_SHORT_EDGE = 540
+internal const val LIVE_SCREEN_JPEG_QUALITY = 60
 
 /**
  * 模型发送前的图片预算约束：将「用户原图大小」与「模型协议上限」解耦。
@@ -153,6 +156,47 @@ internal object AgentModelImageEncoder {
             source = source,
             preserveOriginal = true,
         )
+    }
+
+    /**
+     * Live screen frames for the hands-free voice conversation: downscaled JPEG so each voice turn
+     * and each agent step after an action stays small and fast to upload. Other paths keep [screen].
+     */
+    fun liveScreen(
+        bitmap: Bitmap,
+        source: String,
+        maxShortEdge: Int = LIVE_SCREEN_SHORT_EDGE,
+        quality: Int = LIVE_SCREEN_JPEG_QUALITY,
+    ): AgentModelClient.ModelImage {
+        require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) { "bitmap unavailable" }
+        val shortEdge = minOf(bitmap.width, bitmap.height)
+        val scaled = if (shortEdge > maxShortEdge) {
+            val scale = maxShortEdge.toFloat() / shortEdge
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            bitmap
+        }
+        try {
+            val output = ByteArrayOutputStream(96 * 1024)
+            check(scaled.compress(Bitmap.CompressFormat.JPEG, quality, output)) { "image encode failed" }
+            val encoded = output.toByteArray()
+            return AgentModelClient.ModelImage(
+                reference = "data:image/jpeg;base64,${Base64.encodeToString(encoded, Base64.NO_WRAP)}",
+                mimeType = "image/jpeg",
+                bytes = encoded.size,
+                width = scaled.width,
+                height = scaled.height,
+                source = source,
+                preserveOriginal = true,
+            )
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
     }
 
     /** 文件工具图片在发送模型前流式采样并按目标渠道预算编码为 JPEG。 */

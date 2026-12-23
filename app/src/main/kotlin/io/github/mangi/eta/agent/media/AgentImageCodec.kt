@@ -91,6 +91,12 @@ internal object AgentImageCodec {
         source: String,
     ): AgentModelClient.ModelImage = AgentModelImageEncoder.screen(bitmap, source)
 
+    /** Downscaled JPEG of a live screen frame (voice conversation only). */
+    fun fromLiveScreenBitmap(
+        bitmap: Bitmap,
+        source: String,
+    ): AgentModelClient.ModelImage = AgentModelImageEncoder.liveScreen(bitmap, source)
+
     /** 助理与 GUI 截图共用原始像素合同。 */
     fun fromScreenContextBitmap(
         bitmap: Bitmap,

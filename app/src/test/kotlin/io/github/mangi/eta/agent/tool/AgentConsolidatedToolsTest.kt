@@ -379,7 +379,7 @@ class AgentConsolidatedToolsTest {
             capabilities = AgentToolCapabilities(rootAvailable = true, lsposedAvailable = true),
         )
         val names = full.toolNames()
-        assertEquals(57, names.size) // +watch_screen
+        assertEquals(56, names.size) // watch_screen only during a voice conversation
         assertTrue(
             setOf(
                 "app_functions",

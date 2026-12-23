@@ -26,7 +26,11 @@ internal object ScreenFrameHub {
         val running: Boolean = false,
         val width: Int = 0,
         val height: Int = 0,
+        /** Fixed-rate sampling of the newest frame (what the agent can read), about [TARGET_FPS]. */
         val fps: Float = 0f,
+        /** New pictures Android actually delivered per second (it only sends one when the screen changes). */
+        val contentFps: Float = 0f,
+        val samples: Long = 0L,
         val frames: Long = 0L,
         val dropped: Long = 0L,
         val lastFrameUptimeMs: Long = 0L,
@@ -78,6 +82,8 @@ internal object ScreenFrameHub {
     private val listeners = CopyOnWriteArraySet<(Frame) -> Unit>()
     private val shields = CopyOnWriteArraySet<CaptureShield>()
     private val meter = FrameRateMeter()
+    private val sampleMeter = FrameRateMeter()
+    private var samples = 0L
     private val lock = Object()
 
     @Volatile private var latest: Frame? = null
@@ -98,7 +104,7 @@ internal object ScreenFrameHub {
     fun removeShield(shield: CaptureShield) { shields -= shield }
 
     internal fun onStarted(width: Int, height: Int, source: String) {
-        synchronized(lock) { latest = null; sequence = 0; dropped = 0 }
+        synchronized(lock) { latest = null; sequence = 0; dropped = 0; samples = 0 }
         mutableStats.value = Stats(running = true, width = width, height = height, source = source)
         AndroidAgentLogger.info("EtaScreenStream started source=$source size=${width}x$height targetFps=$TARGET_FPS")
     }
@@ -131,29 +137,49 @@ internal object ScreenFrameHub {
             }
             latest = frame
             meter.mark(arrivalNanos)
-            framesSinceLog++
             stats = mutableStats.value.copy(
                 running = true,
                 width = width,
                 height = height,
-                fps = meter.fps(arrivalNanos),
+                contentFps = meter.fps(arrivalNanos),
                 frames = sequence,
                 dropped = dropped,
                 lastFrameUptimeMs = frame.uptimeMs,
             )
         }
         mutableStats.value = stats
-        val now = frame.uptimeMs
+        listeners.forEach { listener -> runCatching { listener(frame) } }
+    }
+
+    /**
+     * Fixed [TARGET_FPS] Hz sampling tick from the capture thread: the newest frame is read at a steady
+     * rate whether or not Android delivered a new picture (a still screen keeps its last frame current).
+     */
+    internal fun sample(nowNanos: Long) {
+        val stats: Stats
+        synchronized(lock) {
+            if (latest == null) return
+            samples++
+            sampleMeter.mark(nowNanos)
+            stats = mutableStats.value.copy(
+                fps = sampleMeter.fps(nowNanos),
+                contentFps = meter.fps(nowNanos),
+                samples = samples,
+            )
+        }
+        mutableStats.value = stats
+        val now = SystemClock.uptimeMillis()
+        framesSinceLog++
         if (now - lastLogUptime >= 1_000L) {
             AndroidAgentLogger.info(
                 "EtaScreenStream fps=${"%.1f".format(java.util.Locale.US, stats.fps)} " +
-                    "frames=${stats.frames} dropped=${stats.dropped} delivered_1s=$framesSinceLog " +
-                    "size=${width}x$height",
+                    "content_fps=${"%.1f".format(java.util.Locale.US, stats.contentFps)} " +
+                    "samples=${stats.samples} frames=${stats.frames} dropped=${stats.dropped} " +
+                    "sampled_1s=$framesSinceLog size=${stats.width}x${stats.height}",
             )
             lastLogUptime = now
             framesSinceLog = 0
         }
-        listeners.forEach { listener -> runCatching { listener(frame) } }
     }
 
     /** Frame that arrived after [afterNanos], waiting up to [timeoutMs]. */
