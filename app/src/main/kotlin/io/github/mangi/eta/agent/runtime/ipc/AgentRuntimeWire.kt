@@ -53,7 +53,7 @@ internal object AgentRuntimeWire {
     const val SCHEDULED_TASK_HANDOFF_SOURCE = "scheduled_task"
 
     internal class PayloadTooLargeException(sizeBytes: Int) : IllegalArgumentException(
-        "Agent Runtime 请求元数据过大（$sizeBytes bytes）；请缩短输入或会话历史后重试"
+        "Agent Runtime request metadata is too large ($sizeBytes bytes). Shorten the input or conversation history and try again."
     )
 
     /** bind 获取服务端 Messenger 的 Intent action。 */

@@ -433,7 +433,7 @@ internal class AgentRuntimeRunExecutor(
                                 JSONObject()
                                     .put("ok", false)
                                     .put("code", "GUI_DISABLED_IN_SCHEDULED_TASK")
-                                    .put("message", "当前定时任务未开启应用界面（GUI）操作权限，本次未执行")
+                                    .put("message", "This scheduled task does not have GUI control permission; it was not run.")
                                     .toString(),
                             )
                         } else if (subCall.name == AgentConversationToolCatalog.READ_HISTORY && historyTool != null) {
@@ -444,7 +444,7 @@ internal class AgentRuntimeRunExecutor(
                                     JSONObject()
                                         .put("ok", false)
                                         .put("code", "TOOL_DISABLED")
-                                        .put("message", "工具 ${subCall.name} 已在工具列表中关闭，本次未执行")
+                                        .put("message", "Tool ${subCall.name} is turned off in the tool list; it was not run.")
                                         .toString(),
                                 )
                             } else {
@@ -481,7 +481,7 @@ internal class AgentRuntimeRunExecutor(
                             JSONObject()
                                 .put("ok", false)
                                 .put("code", "TOOL_DISABLED")
-                                .put("message", "工具 ${call.name} 已在工具列表中关闭，本次未执行")
+                                .put("message", "Tool ${call.name} is turned off in the tool list; it was not run.")
                                 .toString(),
                         )
                     } else {
@@ -499,7 +499,7 @@ internal class AgentRuntimeRunExecutor(
                         JSONObject()
                             .put("ok", false)
                             .put("code", "GUI_DISABLED_IN_SCHEDULED_TASK")
-                            .put("message", "当前定时任务未开启应用界面（GUI）操作权限，本次未执行")
+                            .put("message", "This scheduled task does not have GUI control permission; it was not run.")
                             .toString(),
                     )
                 } else if (call.name in AgentSubagentToolCatalog.names) {
@@ -508,7 +508,7 @@ internal class AgentRuntimeRunExecutor(
                             JSONObject()
                                 .put("ok", false)
                                 .put("code", "SUBAGENT_DISABLED")
-                                .put("message", "Subagent 权限已关闭")
+                                .put("message", "Subagent permission is turned off")
                                 .toString(),
                         )
                     } else {
@@ -522,7 +522,7 @@ internal class AgentRuntimeRunExecutor(
                             JSONObject()
                                 .put("ok", false)
                                 .put("code", "TOOL_DISABLED")
-                                .put("message", "工具 ${call.name} 已在工具列表中关闭，本次未执行")
+                                .put("message", "Tool ${call.name} is turned off in the tool list; it was not run.")
                                 .toString(),
                         )
                     } else {

@@ -321,7 +321,7 @@ internal class CharacterLibraryStore(
         val profile = io { CharacterRepository.get(id) } ?: error("CHARACTER_NOT_FOUND")
         val storedBinding = io { CharacterRepository.binding(id) }
         val binding = if (usePersona) storedBinding else storedBinding.copy(
-            userName = AppStrings.get(R.string.character_default_user_name, "用户"),
+            userName = AppStrings.get(R.string.character_default_user_name, "User"),
             userDescription = "",
         )
         val greetings = listOf(profile.card.firstMessage) + profile.card.alternateGreetings
@@ -354,7 +354,7 @@ internal class CharacterLibraryStore(
         "用户人设保存失败，请重试",
     ) {
         val normalized = personaDraft.copy(
-            name = personaDraft.name.trim().ifBlank { AppStrings.get(R.string.character_default_user_name, "用户") },
+            name = personaDraft.name.trim().ifBlank { AppStrings.get(R.string.character_default_user_name, "User") },
         )
         io { CharacterRepository.savePersona(normalized) }
         persona = normalized

@@ -222,7 +222,7 @@ internal class AgentLocalTools(
                 is AgentConsolidatedTools.Resolution.InvalidSelector -> {
                     if (!isToolEnabled(toolCall.name)) {
                         return@runCatching AgentModelClient.ToolResult(
-                            content = errorResult("TOOL_DISABLED", "工具 ${toolCall.name} 已在工具列表中关闭，本次未执行"),
+                            content = errorResult("TOOL_DISABLED", "Tool ${toolCall.name} is turned off in the tool list; it was not run."),
                         )
                     }
                     return@runCatching textResult(errorResult("INVALID_ARGUMENT", resolution.message))
@@ -237,7 +237,7 @@ internal class AgentLocalTools(
             }
             if (!isToolEnabled(toolCall.name) || (effectiveName != toolCall.name && !isToolEnabled(effectiveName))) {
                 return@runCatching AgentModelClient.ToolResult(
-                    content = errorResult("TOOL_DISABLED", "工具 ${toolCall.name} 已在工具列表中关闭，本次未执行"),
+                    content = errorResult("TOOL_DISABLED", "Tool ${toolCall.name} is turned off in the tool list; it was not run."),
                 )
             }
             deviceToolPermissionError(effectiveName)?.let { return@runCatching it }
@@ -378,7 +378,7 @@ internal class AgentLocalTools(
         fun execute(): JSONObject {
             if (closed.get()) throw AgentRunCancelledException()
             if (!isToolEnabled(toolName)) {
-                return JSONObject(errorResult("TOOL_DISABLED", "工具 $toolName 已在工具列表中关闭，本次未执行"))
+                return JSONObject(errorResult("TOOL_DISABLED", "Tool $toolName is turned off in the tool list; it was not run."))
             }
             deviceToolPermissionError(toolName)?.let { return JSONObject(it.content) }
             return when (val decision = beforeToolExecution(toolName)) {
