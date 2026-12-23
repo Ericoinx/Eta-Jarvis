@@ -56,6 +56,10 @@ internal class SystemSpeechFallback(private val context: Context) {
                 ready = status == TextToSpeech.SUCCESS
                 if (!ready) {
                     AndroidAgentLogger.warn("Eta system TTS unavailable: status=$status")
+                    // Drop the failed engine so the next reply retries it instead of waiting forever
+                    // on an engine that will never become ready.
+                    runCatching { tts?.shutdown() }
+                    tts = null
                     current?.let { finish(it, false) }
                 } else {
                     tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
