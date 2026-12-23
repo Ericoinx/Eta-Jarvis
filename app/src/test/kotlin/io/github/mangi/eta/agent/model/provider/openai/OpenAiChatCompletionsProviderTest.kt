@@ -7,6 +7,7 @@ import io.github.mangi.eta.agent.model.AgentUserTurnOrigin
 import io.github.mangi.eta.agent.model.ProviderReplayState
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.model.provider.AssistantBlockKind
+import io.github.mangi.eta.agent.model.provider.AssistantStopReason
 import io.github.mangi.eta.agent.model.provider.ProviderEvent
 import io.github.mangi.eta.agent.model.provider.ProviderRequest
 import io.github.mangi.eta.agent.model.provider.ProviderRequestPurpose
@@ -1192,6 +1193,35 @@ class OpenAiChatCompletionsProviderTest {
                     .filter { it.kind == AssistantBlockKind.THINKING }
                     .map { it.delta },
             )
+        }
+    }
+
+    @Test
+    fun trailingStopAfterToolCallsKeepsToolUseStopReason() {
+        val body = buildString {
+            append(sseChunk(JSONObject().put("role", "assistant")))
+            append(
+                sseChunk(
+                    JSONObject().put(
+                        "tool_calls",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("index", 0)
+                                .put("id", "call_relay")
+                                .put("type", "function")
+                                .put("function", JSONObject().put("name", "lookup").put("arguments", "{}")),
+                        ),
+                    ),
+                    finishReason = "tool_calls",
+                ),
+            )
+            append(sseChunk(JSONObject().put("role", "assistant"), finishReason = "stop"))
+            append("data: [DONE]\n\n")
+        }
+        withSseServer(body) { baseUrl ->
+            val response = OpenAiChatCompletionsProvider.complete(providerRequest(baseUrl), AgentRunController()) {}
+            assertEquals(AssistantStopReason.TOOL_USE, response.assistantMessage.stopReason)
+            assertEquals("lookup", response.assistantMessage.toolCalls.single().name)
         }
     }
 

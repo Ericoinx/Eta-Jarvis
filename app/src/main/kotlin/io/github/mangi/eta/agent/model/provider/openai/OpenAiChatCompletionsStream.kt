@@ -90,7 +90,9 @@ internal object OpenAiChatCompletionsStream {
             if (choices == null || choices.length() == 0) return@readProviderSse true
             val choice = choices.optJSONObject(0) ?: return@readProviderSse true
             val reason = choice.optString("finish_reason")
-            if (reason.isNotBlank() && reason != "null") {
+            // Some OpenAI-compatible relays send a trailing "stop" chunk after "tool_calls";
+            // the later "stop" must not downgrade a tool-call turn into a plain stop.
+            if (reason.isNotBlank() && reason != "null" && !(finishReason == "tool_calls" && reason == "stop")) {
                 finishReason = reason
             }
             if (reason == "error") {
