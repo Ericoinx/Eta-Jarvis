@@ -16,6 +16,7 @@ import org.json.JSONObject
 internal object AgentPromptBuilder {
     private val GUI_TOOL_NAMES = setOf(
         "observe_screen",
+        "watch_screen",
         "launch_app",
         "present_to_user",
         "release_gui",

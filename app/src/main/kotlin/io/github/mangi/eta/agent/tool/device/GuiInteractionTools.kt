@@ -17,6 +17,14 @@ import io.github.mangi.eta.agent.tool.requiredText
 import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
 import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.core.AgentLogger
+import io.github.mangi.eta.agent.media.AgentImageCodec
+import io.github.mangi.eta.agent.overlay.AgentCursorEvent
+import io.github.mangi.eta.agent.overlay.AgentCursorEvents
+import io.github.mangi.eta.agent.screen.ScreenFrameHub
+import io.github.mangi.eta.agent.screen.ScreenFrameMath
+import io.github.mangi.eta.agent.screen.ScreenStreamService
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
@@ -96,6 +104,11 @@ internal class GuiInteractionTools(
         val result = runCatching { JSONObject(raw) }.getOrNull()
         if (result == null || !result.optBoolean("ok")) return AgentModelClient.ToolResult(raw)
         val before = publishedObservation.get().elements
+        // With the live screen stream running, check the picture itself changed and settled.
+        val visual = if (!CanvasRoutingPolicy.isVirtualDisplay(activeDisplayId()) && ScreenFrameHub.running) {
+            runCatching { runBlocking { ScreenFrameHub.awaitVisualResult() } }.getOrNull()
+        } else null
+        checkCancellation()
         val after = runCatching {
             val displayId = currentActiveDisplayId()
             screenObservationProvider?.invoke(AFTER_ACTION_OPTIONS)
@@ -128,6 +141,17 @@ internal class GuiInteractionTools(
             else publishedObservation.get().copy(elements = after.elementObservation, coordinateSpace = after.coordinateSpace),
         )
         result.put("after", AgentAfterActionSummary.build(before, after))
+        if (visual != null) {
+            result.put(
+                "visual",
+                JSONObject()
+                    .put("source", "live_screen_stream")
+                    .put("changed", visual.changed)
+                    .put("settled", visual.settled)
+                    .put("waited_ms", visual.waitedMs)
+                    .put("frames", visual.frames),
+            )
+        }
         return AgentModelClient.ToolResult(result.toString())
     }
 
@@ -338,6 +362,13 @@ internal class GuiInteractionTools(
     fun typeText(args: JSONObject): String {
         val displayId = currentActiveDisplayId()
         val text = args.requiredText("text")
+        if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            val target = args.optNullableInt("index")?.let { index ->
+                requireElementObservation(args)?.nodes?.firstOrNull { it.index == index }?.bounds
+            }
+            ScreenFrameHub.markAction()
+            AgentCursorEvents.publish(AgentCursorEvent.Type(target?.let(::Rect)))
+        }
         val mode = args.optString("mode", "replace").trim().lowercase(Locale.ROOT).ifBlank { "replace" }
         val written = when (mode) {
             "replace" -> replaceText(args)
@@ -430,6 +461,100 @@ internal class GuiInteractionTools(
             timeoutMs = args.optInt("timeout_ms", 10_000),
             displayId = currentActiveDisplayId(),
         )
+
+    /**
+     * Looks at the live screen stream (MediaProjection, ~20 fps) instead of taking a new screenshot:
+     * the latest frame, the first frame that differs from now, or the frame after the screen settles.
+     * Eta's own cursor is hidden from the returned frame.
+     */
+    fun watchScreen(args: JSONObject): AgentModelClient.ToolResult {
+        if (CanvasRoutingPolicy.isVirtualDisplay(activeDisplayId())) {
+            return AgentModelClient.ToolResult(
+                errorResult("VIRTUAL_DISPLAY_ACTIVE", "watch_screen streams the main display; use observe_screen on the virtual display"),
+            )
+        }
+        val mode = args.optString("mode", "latest").trim().lowercase(Locale.ROOT).ifBlank { "latest" }
+        if (mode !in setOf("latest", "until_change", "until_stable")) {
+            return AgentModelClient.ToolResult(errorResult("INVALID_ARGUMENT", "mode must be latest, until_change or until_stable"))
+        }
+        val timeoutMs = args.optInt("timeout_ms", 3_000).coerceIn(200, 10_000).toLong()
+        val includeImage = args.optBoolean("include_image", true)
+        val ready = runBlocking { ScreenStreamService.awaitRunning(requireContext(), STREAM_START_TIMEOUT_MS) }
+        checkCancellation()
+        if (!ready) {
+            return AgentModelClient.ToolResult(
+                errorResult(
+                    "STREAM_UNAVAILABLE",
+                    "The live screen stream is not running (screen-capture consent missing or declined); use observe_screen",
+                ),
+            )
+        }
+        val started = SystemClock.elapsedRealtime()
+        val reference = ScreenFrameHub.latestFrame?.signature
+        var lastSeq = ScreenFrameHub.latestFrame?.sequence ?: 0L
+        var lastSignature = reference
+        var lastChange = started
+        var frames = 0
+        var changed = false
+        if (mode != "latest") {
+            while (SystemClock.elapsedRealtime() - started < timeoutMs) {
+                checkCancellation()
+                Thread.sleep(WATCH_POLL_MS)
+                val frame = ScreenFrameHub.latestFrame ?: break
+                if (frame.sequence == lastSeq) {
+                    if (mode == "until_stable" && SystemClock.elapsedRealtime() - lastChange >= WATCH_STABLE_MS) break
+                    continue
+                }
+                frames++
+                lastSeq = frame.sequence
+                if (ScreenFrameMath.changed(lastSignature, frame.signature)) lastChange = SystemClock.elapsedRealtime()
+                lastSignature = frame.signature
+                if (ScreenFrameMath.changed(reference, frame.signature)) changed = true
+                if (mode == "until_change" && changed) break
+                if (mode == "until_stable" && SystemClock.elapsedRealtime() - lastChange >= WATCH_STABLE_MS) break
+            }
+        }
+        val waited = SystemClock.elapsedRealtime() - started
+        val captured = if (includeImage) runBlocking { ScreenFrameHub.cleanBitmap() } else null
+        checkCancellation()
+        val image = captured?.second?.let { bitmap ->
+            runCatching { AgentImageCodec.fromScreenBitmap(bitmap, source = "watch_screen") }.getOrNull()
+                .also { if (!bitmap.isRecycled) bitmap.recycle() }
+        }
+        val stats = ScreenFrameHub.stats.value
+        val (screenWidth, screenHeight) = deviceController.screenDimensions(Display.DEFAULT_DISPLAY)
+        val frame = captured?.first ?: ScreenFrameHub.latestFrame
+        val json = JSONObject()
+            .put("ok", true)
+            .put("tool", "watch_screen")
+            .put("mode", mode)
+            .put("changed", changed)
+            .put("settled", mode == "until_stable" && SystemClock.elapsedRealtime() - lastChange >= WATCH_STABLE_MS)
+            .put("waited_ms", waited)
+            .put("frames_seen", frames)
+            .put(
+                "stream",
+                JSONObject()
+                    .put("source", stats.source)
+                    .put("fps", Math.round(stats.fps * 10) / 10.0)
+                    .put("frame_width", stats.width)
+                    .put("frame_height", stats.height)
+                    .put("frame_age_ms", frame?.let { SystemClock.uptimeMillis() - it.uptimeMs } ?: -1),
+            )
+            .put("screen_width", screenWidth)
+            .put("screen_height", screenHeight)
+            .put("image_attached", image != null)
+            .put(
+                "note",
+                "The image is the current screen without Eta's cursor. Point at it with coordinate_space=normalized (0-999); " +
+                    "element indices still need observe_screen.",
+            )
+        logger.debug {
+            "Agent local tool action=watch_screen mode=$mode changed=$changed waited_ms=$waited frames=$frames " +
+                "fps=${stats.fps} image=${image?.bytes ?: 0}"
+        }
+        return AgentModelClient.ToolResult(content = json.toString(), images = listOfNotNull(image))
+    }
 
     fun openSystemPanel(args: JSONObject): String {
         clearObservation()
@@ -641,3 +766,9 @@ private const val TYPE_TEXT_INCREMENTAL_CHARS = 200
 
 /** 归一化坐标上界：0–999，与主流 GUI 模型的输出习惯一致。 */
 private const val NORMALIZED_MAX = 999
+
+/** watch_screen waits this long for the stream's first frame (covers the consent dialog). */
+private const val STREAM_START_TIMEOUT_MS = 8_000L
+private const val WATCH_POLL_MS = 15L
+/** "Settled" means no visible change for this long. */
+private const val WATCH_STABLE_MS = 300L

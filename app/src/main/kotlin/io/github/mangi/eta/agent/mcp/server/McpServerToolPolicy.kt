@@ -53,7 +53,7 @@ internal object McpServerToolPolicy {
         assign(
             McpExposureTier.SCREEN,
             listOf(
-                "observe_screen", "release_gui", "present_to_user", "tap", "tap_area", "tap_element",
+                "observe_screen", "watch_screen", "release_gui", "present_to_user", "tap", "tap_area", "tap_element",
                 "long_press", "long_press_element", "swipe", "scroll", "scroll_element", "type_text",
                 "input_text", "replace_text", "clear_text", "paste_text", "press_key", "set_clipboard",
                 "wait", "wait_for_text", "wait_for_package", "open_system_panel",

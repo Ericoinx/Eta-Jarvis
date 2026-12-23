@@ -37,6 +37,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
+import io.github.mangi.eta.agent.overlay.AgentCursorEvent
+import io.github.mangi.eta.agent.overlay.AgentCursorEvents
+import io.github.mangi.eta.agent.screen.ScreenFrameHub
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.hypot
@@ -313,6 +316,18 @@ object GestureIndicator {
     }
 
     private fun emit(context: Context, cue: OverlayGestureCue) {
+        // The floating cursor and the live screen stream follow the same real coordinates.
+        ScreenFrameHub.markAction()
+        AgentCursorEvents.publish(
+            when (cue) {
+                is OverlayGestureCue.Tap -> AgentCursorEvent.Tap(cue.x.toInt(), cue.y.toInt())
+                is OverlayGestureCue.LongPress -> AgentCursorEvent.LongPress(cue.x.toInt(), cue.y.toInt(), cue.holdDurationMs)
+                is OverlayGestureCue.Swipe -> AgentCursorEvent.Swipe(
+                    cue.startX.toInt(), cue.startY.toInt(), cue.endX.toInt(), cue.endY.toInt(),
+                    cue.moveDurationMs, cue.isScrollAction,
+                )
+            },
+        )
         if (stageHostCount.get() > 0) {
             enqueueForStage(cue)
             return

@@ -168,7 +168,8 @@ private fun SpeechResultSection(store: SpeechSettingsStore, streaming: Boolean) 
 
     Column {
         SpeechGroupCard(title = stringResource(R.string.speech_group_result)) {
-            if (streaming) {
+            // Streaming services endpoint on the server; the others use Eta's on-device detector.
+            run {
                 GlassDropdownPreference(
                     title = stringResource(R.string.speech_auto_send_title),
                     items = optionLabels,
@@ -186,7 +187,7 @@ private fun SpeechResultSection(store: SpeechSettingsStore, streaming: Boolean) 
                 onCheckedChange = { store.edit(settings.copy(refineTranscript = it)) },
             )
         }
-        if (streaming) SpeechNote(stringResource(R.string.speech_auto_send_note))
+        SpeechNote(stringResource(R.string.speech_auto_send_note))
     }
 }
 

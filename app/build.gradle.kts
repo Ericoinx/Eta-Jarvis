@@ -94,7 +94,9 @@ android {
     }
 
     androidResources {
-        localeFilters += listOf("en", "b+zh+Hans", "b+zh+Hant")
+        // English is the only UI language shipped; the Chinese resource folders stay in the
+        // source tree but are not packaged, so the UI never falls back to Chinese.
+        localeFilters += listOf("en")
     }
 
     packaging {

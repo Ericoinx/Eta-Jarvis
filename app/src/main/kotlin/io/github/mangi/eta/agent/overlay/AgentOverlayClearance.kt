@@ -33,6 +33,9 @@ internal object AgentOverlayClearance {
     @Volatile
     private var host: Host? = null
 
+    /** Additional touchable Eta overlays (the voice cursor handle) that must also yield to gestures. */
+    private val extraHosts = java.util.concurrent.CopyOnWriteArraySet<Host>()
+
     fun attach(host: Host) {
         this.host = host
     }
@@ -41,32 +44,41 @@ internal object AgentOverlayClearance {
         if (this.host === host) this.host = null
     }
 
+    fun attachExtra(host: Host) { extraHosts += host }
+
+    fun detachExtra(host: Host) { extraHosts -= host }
+
     /**
      * 在手势前后包裹避让。[area] 为手势覆盖的屏幕范围（点击为点，滑动为起止包围盒）。
      * 调用方在工具线程同步执行手势，这里会等待淡出过半再放行，让点击反馈出现在干净的画面上。
      */
     fun <T> around(area: Rect, gesture: () -> T): T {
-        val current = host ?: return gesture()
+        val hosts = listOfNotNull(host) + extraHosts
+        if (hosts.isEmpty()) return gesture()
         if (Looper.myLooper() == Looper.getMainLooper()) return gesture()
-        val yielded = AtomicBoolean(false)
+        val yieldedHosts = java.util.Collections.synchronizedSet(mutableSetOf<Host>())
         val ready = CountDownLatch(1)
-        current.post {
-            val bounds = current.capsuleTouchBounds()
-            if (bounds != null && Rect.intersects(bounds, area)) {
-                current.cancelRestore()
-                current.yieldCapsule()
-                yielded.set(true)
+        mainHandler.post {
+            hosts.forEach { current ->
+                val bounds = current.capsuleTouchBounds()
+                if (bounds != null && Rect.intersects(bounds, area)) {
+                    current.cancelRestore()
+                    current.yieldCapsule()
+                    yieldedHosts += current
+                }
             }
             ready.countDown()
         }
         ready.await(MAX_WAIT_MS, TimeUnit.MILLISECONDS)
         // 触摸在 yieldCapsule 时已放行；稍等淡出让出视觉空间，避免手势指示与胶囊叠在一起。
-        if (yielded.get()) Thread.sleep(FADE_HEAD_START_MS)
+        if (yieldedHosts.isNotEmpty()) Thread.sleep(FADE_HEAD_START_MS)
         return try {
             gesture()
         } finally {
             // 主线程按投递顺序执行：即使等待超时、避让晚于手势发生，这里的恢复也排在它之后。
-            current.post { if (yielded.get()) current.scheduleCapsuleRestore(RESTORE_DELAY_MS) }
+            mainHandler.post {
+                yieldedHosts.toList().forEach { current -> current.scheduleCapsuleRestore(RESTORE_DELAY_MS) }
+            }
         }
     }
 

@@ -50,9 +50,23 @@ internal class SpeechPlaybackController(
     private var output: SpeechAudioOutput? = null
     private var lease: SpeechAudioLease? = null
     private var playbackActive = false
+    private var finishCallback: ((Boolean) -> Unit)? = null
+    private var completedNormally = false
 
-    fun speak(messageId: String, text: String, settings: SpeechSettings? = null, credentials: SpeechCredentials? = null) {
+    /**
+     * [onFinished] (main thread) receives true when the whole reply was played and false when
+     * playback failed or was interrupted; it is not called after [cancelSilently].
+     */
+    fun speak(
+        messageId: String,
+        text: String,
+        settings: SpeechSettings? = null,
+        credentials: SpeechCredentials? = null,
+        onFinished: ((Boolean) -> Unit)? = null,
+    ) {
         stop()
+        finishCallback = onFinished
+        completedNormally = false
         val session = generation
         mutableState.value = SpeechPlaybackState(messageId, loading = true)
         job = scope.launch(Dispatchers.Main.immediate) {
@@ -85,7 +99,10 @@ internal class SpeechPlaybackController(
                 }
                 player.finish()
                 withTimeout(180_000) { while (!player.drained()) delay(20) }
-                if (session == generation) stop()
+                if (session == generation) {
+                    completedNormally = true
+                    stop()
+                }
             } catch (error: Exception) {
                 if (error is CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
                 if (session == generation) {
@@ -178,6 +195,17 @@ internal class SpeechPlaybackController(
         if (playbackActive) afterPlayback()
         playbackActive = false
         mutableState.value = SpeechPlaybackState()
+        val callback = finishCallback
+        val completed = completedNormally
+        finishCallback = null
+        completedNormally = false
+        callback?.invoke(completed)
+    }
+
+    /** Stops playback without notifying the pending [speak] completion callback. */
+    fun cancelSilently() {
+        finishCallback = null
+        stop()
     }
 }
 

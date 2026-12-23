@@ -85,12 +85,13 @@ internal class EtaVoiceInteractionSession(context: Context) : VoiceInteractionSe
     }
 
     override fun onBackPressed() {
-        EtaAssistantOverlayService.dismiss(context)
+        // A hands-free conversation outlives the system session; only its own controls end it.
+        if (!EtaAssistantOverlayService.isConversationActive()) EtaAssistantOverlayService.dismiss(context)
         hide()
     }
 
     override fun onCloseSystemDialogs() {
-        EtaAssistantOverlayService.dismiss(context)
+        if (!EtaAssistantOverlayService.isConversationActive()) EtaAssistantOverlayService.dismiss(context)
         hide()
     }
 

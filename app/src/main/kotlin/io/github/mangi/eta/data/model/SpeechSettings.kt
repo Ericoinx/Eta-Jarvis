@@ -224,10 +224,25 @@ data class SpeechSettings(
     val deepseekTts: DeepSeekTtsConfig = DeepSeekTtsConfig(),
     val openaiAsr: OpenAiCompatibleAsrConfig = OpenAiCompatibleAsrConfig(),
     val openaiTts: OpenAiCompatibleTtsConfig = OpenAiCompatibleTtsConfig(),
+    /**
+     * Continuous voice conversation for the power-button entry: listen, detect the end of speech,
+     * run, speak the reply and listen again, with the floating cursor instead of the bottom panel.
+     */
+    val voiceConversationMode: Boolean = true,
+    /** Short tones when listening starts and when an utterance is accepted. */
+    val voiceEarcons: Boolean = true,
+    /** Saying a stop phrase ("stop", "goodbye", ...) ends the conversation. */
+    val voiceStopPhrases: Boolean = true,
+    /** Speak replies with Android's system TextToSpeech when no speech service is configured or it fails. */
+    val voiceSystemTtsFallback: Boolean = true,
+    /** Keep a live MediaProjection screen stream (about 20 fps) while a voice conversation runs. */
+    val voiceScreenStream: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_AUTO_SEND_SILENCE_MS = 2_000
         val AUTO_SEND_SILENCE_OPTIONS = listOf(1_000, 1_500, 2_000, 3_000, 0)
+        /** Voice conversations always need an end-of-speech pause, even when auto-send is off. */
+        const val CONVERSATION_FALLBACK_SILENCE_MS = 1_500
     }
 }
 

@@ -89,7 +89,26 @@ import io.github.mangi.eta.agent.voice.ui.EtaVoiceUiState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import io.github.mangi.eta.agent.voice.asr.SpeechInputController
+import io.github.mangi.eta.agent.voice.asr.SpeechInputState
 import io.github.mangi.eta.agent.voice.tts.SpeechPlaybackController
+import io.github.mangi.eta.agent.voice.tts.SpeechText
+import io.github.mangi.eta.agent.voice.audio.SpeechErrorCode
+import io.github.mangi.eta.agent.voice.audio.SpeechFailure
+import io.github.mangi.eta.agent.voice.conversation.DebugVoiceInput
+import io.github.mangi.eta.agent.voice.audio.SpeechRecorder
+import io.github.mangi.eta.agent.voice.conversation.SystemSpeechFallback
+import io.github.mangi.eta.agent.voice.conversation.VoiceConversationState
+import io.github.mangi.eta.agent.voice.conversation.VoiceEarcons
+import io.github.mangi.eta.agent.voice.conversation.VoiceStage
+import io.github.mangi.eta.agent.voice.conversation.VoiceStopPhrases
+import io.github.mangi.eta.agent.voice.cursor.EtaFloatingCursor
+import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
+import io.github.mangi.eta.agent.media.AgentImageCodec
+import io.github.mangi.eta.agent.overlay.toolDisplayName
+import io.github.mangi.eta.agent.screen.ScreenFrameHub
+import io.github.mangi.eta.agent.screen.ScreenStreamService
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 
 /**
  * Eta 数字助理的用户界面窗口。
@@ -123,12 +142,38 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             automaticEndpoint = true,
             beforeCapture = speechForeground::recording,
             afterCapture = speechForeground::stop,
+            conversation = { conversationActive && !conversationPanelOpen },
+            createRecorder = { DebugVoiceInput.recorderOrNull(this) ?: SpeechRecorder() },
             onResult = { text ->
                 speechState = EtaSpeechState()
-                submitPromptInternal(text, fromSpeech = true)
+                if (conversationActive && !conversationPanelOpen) {
+                    onConversationUtterance(text)
+                } else {
+                    submitPromptInternal(text, fromSpeech = true)
+                }
             },
         )
     }
+
+    // ── Continuous voice conversation (power-button entry with the floating cursor) ──
+    private var conversationActive = false
+    private var conversationPanelOpen = false
+    private var conversationStage = VoiceStage.IDLE
+    private var expectingSpeech = false
+    private var consecutiveSpeechFailures = 0
+    private var silentRestarts = 0
+    private var useWakeSnapshot = false
+    private var conversationSnapshot: EtaAssistantScreenContext.Snapshot? = null
+    private var startedScreenStream = false
+    private var listenJob: Job? = null
+    private var listenStartedAt = 0L
+    private var interruptionJob: Job? = null
+    private var screenOffReceiver: BroadcastReceiver? = null
+    private val cursor by lazy {
+        EtaFloatingCursor(this, onTap = ::onCursorTap, onLongPress = ::openConversationPanel)
+    }
+    private val earcons by lazy { VoiceEarcons() }
+    private val systemSpeech by lazy { SystemSpeechFallback(this) }
     private val conversationKey = "eta_assistant_${UUID.randomUUID()}"
     private var conversationHistory = emptyList<AgentModelClient.ConversationMessage>()
 
@@ -182,6 +227,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         scope.launch(Dispatchers.Main.immediate) {
             speechInput.state.collect { state ->
                 speechLevel = state.level
+                if (conversationActive && !conversationPanelOpen) onConversationSpeechState(state)
                 if (state.preview.isNotBlank() && state.preview != inputText.text.toString()) {
                     inputText.setTextAndPlaceCursorAtEnd(state.preview)
                 }
@@ -200,7 +246,9 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            AssistantSpeechForeground.ACTION_STOP -> { speechInput.cancel(); playback.stop() }
+            AssistantSpeechForeground.ACTION_STOP -> {
+                if (conversationActive) endConversation() else { speechInput.cancel(); playback.stop() }
+            }
             ACTION_SHOW -> showEntry(intent.getStringExtra(EXTRA_SCREEN_CONTEXT_ID))
             ACTION_HANDOFF_READY -> finishHandoff()
             else -> Unit
@@ -211,6 +259,8 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (conversationActive) teardownConversation(playEarcon = false)
+        earcons.release()
         entryGeneration++
         entryShownUptimeMs = 0L
         EtaAssistantScreenContexts.release(entryScreenContext?.id)
@@ -225,6 +275,24 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
 
     private fun showEntry(screenContextId: String?) {
+        if (conversationActive) {
+            rewakeConversation(screenContextId)
+            return
+        }
+        val settings = speechSettings
+        if (settings == null) {
+            scope.launch(Dispatchers.Main.immediate) {
+                val loaded = runCatching { SpeechSettingsRepository.settings() }.getOrNull()
+                if (speechSettings == null) speechSettings = loaded
+                if (conversationActive) rewakeConversation(screenContextId)
+                else if (!startConversationIfEnabled(screenContextId, speechSettings)) showClassicEntry(screenContextId)
+            }
+            return
+        }
+        if (!startConversationIfEnabled(screenContextId, settings)) showClassicEntry(screenContextId)
+    }
+
+    private fun showClassicEntry(screenContextId: String?) {
         if (!Settings.canDrawOverlays(this)) {
             EtaAssistantScreenContexts.release(screenContextId)
             AndroidAgentLogger.warnThrottled("eta_assistant_overlay_permission_missing") {
@@ -350,6 +418,445 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         showKeyboard()
     }
 
+    // ───────────────────────── Continuous voice conversation ─────────────────────────
+
+    private fun canStartConversation(settings: SpeechSettings): Boolean =
+        settings.voiceConversationMode &&
+            settings.recognitionEnabled &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            (AgentAccessibilityService.current() != null || Settings.canDrawOverlays(this))
+
+    /** Starts the hands-free conversation instead of the bottom panel; false keeps the classic entry. */
+    private fun startConversationIfEnabled(screenContextId: String?, settings: SpeechSettings?): Boolean {
+        if (settings == null || !canStartConversation(settings)) return false
+        dismissalJob?.cancel()
+        dismissalJob = null
+        cancelCurrentRun()
+        removeWindow()
+        if (entryScreenContext?.id != screenContextId) {
+            EtaAssistantScreenContexts.release(entryScreenContext?.id)
+            entryScreenContext = EtaAssistantScreenContexts.find(screenContextId)
+        }
+        entryGeneration++
+        presentedEntryGeneration = entryGeneration
+        entryInputPending = false
+        inputFocusRequestKey = -1
+        inputText.clearText()
+        uiState = EtaVoiceUiState()
+        conversationHistory = emptyList()
+        hiddenForForegroundOperation = false
+        handoffInProgress = false
+        handoffExitRequested = false
+        try {
+            speechForeground.conversation()
+        } catch (failure: SpeechFailure) {
+            AndroidAgentLogger.warn("Eta voice conversation foreground refused: code=${failure.code}")
+            return false
+        }
+        if (!cursor.show()) {
+            speechForeground.endConversation()
+            return false
+        }
+        conversationActive = true
+        conversationPanelOpen = false
+        consecutiveSpeechFailures = 0
+        silentRestarts = 0
+        VoiceConversationState.begin()
+        registerScreenOffReceiver()
+        AndroidAgentLogger.info(
+            "Eta voice conversation started asr=${settings.asr} tts=${settings.tts} " +
+                "stream=${settings.voiceScreenStream} a11y=${AgentAccessibilityService.current() != null}",
+        )
+        captureWakeSnapshot(entryScreenContext)
+        if (settings.voiceScreenStream) {
+            startedScreenStream = !ScreenFrameHub.running
+            ScreenStreamService.ensureRunning(this)
+        }
+        startConversationListening(quiet = false)
+        return true
+    }
+
+    /** Keeps the wake screenshot/context for the next turn, then lets the system session go. */
+    private fun captureWakeSnapshot(context: EtaAssistantScreenContext?) {
+        useWakeSnapshot = context != null
+        scope.launch(Dispatchers.Main.immediate) {
+            val snapshot = context?.snapshot()
+            if (snapshot != null && conversationActive) conversationSnapshot = snapshot
+            if (conversationActive) EtaVoiceInteractionSession.requestHideForForegroundOperation(this@EtaAssistantOverlayService)
+        }
+    }
+
+    /** Power button pressed again during a conversation: barge in and listen right away. */
+    private fun rewakeConversation(screenContextId: String?) {
+        if (entryScreenContext?.id != screenContextId) {
+            EtaAssistantScreenContexts.release(entryScreenContext?.id)
+            entryScreenContext = EtaAssistantScreenContexts.find(screenContextId)
+        }
+        captureWakeSnapshot(entryScreenContext)
+        if (conversationPanelOpen) {
+            conversationPanelOpen = false
+            removeWindow()
+        }
+        stopRunForConversation()
+        playback.cancelSilently()
+        systemSpeech.stop()
+        speechInput.cancel()
+        consecutiveSpeechFailures = 0
+        AndroidAgentLogger.info("Eta voice conversation rewake")
+        startConversationListening(quiet = false)
+    }
+
+    private fun setConversationStage(stage: VoiceStage) {
+        conversationStage = stage
+        VoiceConversationState.update(stage)
+        cursor.setStage(stage)
+    }
+
+    private fun startConversationListening(quiet: Boolean) {
+        listenJob?.cancel()
+        interruptionJob?.cancel()
+        if (!conversationActive || conversationPanelOpen) return
+        if (activeRunId != null) return
+        playback.cancelSilently()
+        systemSpeech.stop()
+        expectingSpeech = true
+        setConversationStage(VoiceStage.LISTENING)
+        val earcon = !quiet && speechSettings?.voiceEarcons != false
+        if (earcon) earcons.listening()
+        listenJob = scope.launch(Dispatchers.Main.immediate) {
+            // Let the start tone finish so it is not part of the recording.
+            if (earcon) delay(EARCON_GAP_MS)
+            if (!conversationActive || conversationPanelOpen || activeRunId != null || !expectingSpeech) return@launch
+            speechLevel = 0f
+            speechHeld = false
+            listenStartedAt = SystemClock.uptimeMillis()
+            speechInput.start(holdToTalk = false)
+        }
+    }
+
+    private fun onConversationSpeechState(state: SpeechInputState) {
+        cursor.setLevel(state.level)
+        when (state.phase) {
+            EtaSpeechPhase.STARTING, EtaSpeechPhase.LISTENING ->
+                if (conversationStage == VoiceStage.RECOGNIZING || conversationStage == VoiceStage.LISTENING) {
+                    if (conversationStage != VoiceStage.LISTENING) setConversationStage(VoiceStage.LISTENING)
+                }
+            EtaSpeechPhase.RECOGNIZING -> if (conversationStage == VoiceStage.LISTENING) {
+                setConversationStage(VoiceStage.RECOGNIZING)
+            }
+            EtaSpeechPhase.IDLE -> {
+                if (!expectingSpeech) return
+                val error = state.error
+                if (error != null) {
+                    onConversationSpeechError(state.errorCode, error)
+                } else if (listenJob?.isActive != true) {
+                    // Capture ended without a result or error (audio focus lost, mic taken):
+                    // re-check shortly and listen again instead of leaving the conversation.
+                    interruptionJob?.cancel()
+                    interruptionJob = scope.launch(Dispatchers.Main.immediate) {
+                        delay(INTERRUPTION_RECHECK_MS)
+                        if (!conversationActive || !expectingSpeech || speechInput.state.value.active) return@launch
+                        silentRestarts++
+                        if (silentRestarts > MAX_SILENT_RESTARTS) {
+                            pauseConversation(getString(R.string.voice_conversation_paused))
+                        } else {
+                            startConversationListening(quiet = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onConversationSpeechError(code: SpeechErrorCode?, message: String) {
+        expectingSpeech = false
+        when (code) {
+            // Silence is normal in a conversation: keep listening, never exit on a pause.
+            SpeechErrorCode.NO_SPEECH -> {
+                AndroidAgentLogger.info("Eta voice conversation no speech; listening again")
+                val quick = SystemClock.uptimeMillis() - listenStartedAt < QUICK_NO_SPEECH_MS
+                listenJob?.cancel()
+                listenJob = scope.launch(Dispatchers.Main.immediate) {
+                    // A provider that returns "no speech" instantly must not spin the microphone.
+                    if (quick) delay(QUICK_NO_SPEECH_BACKOFF_MS)
+                    startConversationListening(quiet = true)
+                }
+            }
+            SpeechErrorCode.CONFIGURATION, SpeechErrorCode.CREDENTIALS,
+            SpeechErrorCode.AUTHENTICATION, SpeechErrorCode.PERMISSION -> {
+                AndroidAgentLogger.warn("Eta voice conversation speech setup error: code=$code")
+                if (speechSettings?.voiceEarcons != false) earcons.error()
+                pauseConversation(message)
+            }
+            else -> {
+                consecutiveSpeechFailures++
+                AndroidAgentLogger.warn("Eta voice conversation speech error: code=$code count=$consecutiveSpeechFailures")
+                if (consecutiveSpeechFailures >= MAX_SPEECH_FAILURES) {
+                    if (speechSettings?.voiceEarcons != false) earcons.error()
+                    pauseConversation(message)
+                } else {
+                    setConversationStage(VoiceStage.ERROR)
+                    cursor.caption(message, 2_500L)
+                    listenJob?.cancel()
+                    listenJob = scope.launch(Dispatchers.Main.immediate) {
+                        delay(SPEECH_RETRY_DELAY_MS)
+                        startConversationListening(quiet = true)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Waits for the user: tap the cursor to end, long-press for the panel, power button to listen again. */
+    private fun pauseConversation(message: String?) {
+        expectingSpeech = false
+        listenJob?.cancel()
+        speechInput.cancel()
+        setConversationStage(VoiceStage.PAUSED)
+        cursor.caption(
+            listOfNotNull(message, getString(R.string.voice_conversation_paused_hint)).joinToString("\n"),
+            8_000L,
+        )
+    }
+
+    private fun onConversationUtterance(text: String) {
+        expectingSpeech = false
+        consecutiveSpeechFailures = 0
+        silentRestarts = 0
+        val settings = speechSettings
+        if (settings?.voiceStopPhrases != false && VoiceStopPhrases.matches(text)) {
+            AndroidAgentLogger.info("Eta voice conversation ended by stop phrase")
+            endConversation()
+            return
+        }
+        if (settings?.voiceEarcons != false) earcons.accepted()
+        cursor.caption(text, 3_500L)
+        setConversationStage(VoiceStage.THINKING)
+        submitPromptInternal(text, fromSpeech = true)
+        if (activeRunId == null) startConversationListening(quiet = true)
+    }
+
+    private fun onConversationRunFinished(messageId: String, result: AgentRuntimeWire.RunResult) {
+        val content = result.content.trim()
+        if (result.ok && content.isNotEmpty()) {
+            speakConversationReply(messageId, content)
+            return
+        }
+        val message = if (result.ok) getString(R.string.voice_conversation_no_reply)
+        else getString(R.string.voice_conversation_run_failed)
+        setConversationStage(VoiceStage.ERROR)
+        cursor.caption(message, 3_000L)
+        if (speechSettings?.voiceEarcons != false) earcons.error()
+        listenJob?.cancel()
+        listenJob = scope.launch(Dispatchers.Main.immediate) {
+            delay(SPEECH_RETRY_DELAY_MS)
+            startConversationListening(quiet = false)
+        }
+    }
+
+    private fun speakConversationReply(messageId: String, text: String) {
+        val settings = speechSettings
+        setConversationStage(VoiceStage.SPEAKING)
+        val readable = SpeechText.readable(text)
+        cursor.caption(readable.take(180), 6_000L)
+        val done: (Boolean) -> Unit = { _ ->
+            if (conversationActive && !conversationPanelOpen && conversationStage == VoiceStage.SPEAKING) {
+                startConversationListening(quiet = false)
+            }
+        }
+        val fallback = settings?.voiceSystemTtsFallback != false
+        val interactive = getSystemService(PowerManager::class.java).isInteractive
+        if (!interactive || readable.isBlank()) {
+            done(true)
+        } else if (settings != null && settings.tts != TtsProvider.NONE) {
+            playback.speak(messageId, text, settings = settings, onFinished = { completed ->
+                scope.launch(Dispatchers.Main.immediate) {
+                    // The error state is published right after the callback; read it on the next turn.
+                    val failed = !completed && playback.state.value.error != null
+                    if (failed && fallback && conversationActive && conversationStage == VoiceStage.SPEAKING) {
+                        AndroidAgentLogger.warn("Eta voice conversation TTS failed; using system TTS")
+                        systemSpeech.speak(readable, done)
+                    } else {
+                        done(completed)
+                    }
+                }
+            })
+        } else if (fallback) {
+            systemSpeech.speak(readable, done)
+        } else {
+            done(true)
+        }
+    }
+
+    private fun onCursorTap() {
+        if (!conversationActive) return
+        if (conversationPanelOpen) {
+            closeConversationPanel()
+            return
+        }
+        when (conversationStage) {
+            VoiceStage.SPEAKING -> {
+                AndroidAgentLogger.info("Eta voice conversation: tap interrupted speech")
+                playback.cancelSilently()
+                systemSpeech.stop()
+                startConversationListening(quiet = false)
+            }
+            VoiceStage.THINKING -> {
+                AndroidAgentLogger.info("Eta voice conversation: tap stopped the run")
+                stopRunForConversation()
+                startConversationListening(quiet = false)
+            }
+            else -> {
+                AndroidAgentLogger.info("Eta voice conversation ended by cursor tap")
+                endConversation()
+            }
+        }
+    }
+
+    private fun stopRunForConversation() {
+        val runId = activeRunId ?: return
+        flushPendingDelta(runId)
+        activeRunId = null
+        requestRuntimeCancellation(runId)
+        runJob?.cancel()
+        runJob = null
+        uiState = uiState.copy(
+            phase = EtaVoicePhase.READY,
+            messages = runMessageProjector.failRunningTools(
+                SYNTHETIC_STOPPED,
+                runMessageProjector.finalizeText(runId, runMessageProjector.finalizeThinking(runId, uiState.messages)),
+            ),
+        )
+        runMessageProjector.clearRun(runId)
+    }
+
+    /** Long press on the cursor: the full text panel, with the conversation paused underneath. */
+    private fun openConversationPanel() {
+        if (!conversationActive || conversationPanelOpen) return
+        expectingSpeech = false
+        listenJob?.cancel()
+        interruptionJob?.cancel()
+        speechInput.cancel()
+        playback.cancelSilently()
+        systemSpeech.stop()
+        conversationPanelOpen = true
+        setConversationStage(VoiceStage.PAUSED)
+        cursor.caption(null)
+        entryEntranceComplete = false
+        entryContentReady = false
+        showWindow()
+        if (windowView == null) {
+            conversationPanelOpen = false
+            startConversationListening(quiet = true)
+            return
+        }
+        showKeyboard()
+    }
+
+    private fun closeConversationPanel() {
+        if (!conversationPanelOpen) return
+        conversationPanelOpen = false
+        removeWindow()
+        if (activeRunId == null) startConversationListening(quiet = false) else setConversationStage(VoiceStage.THINKING)
+    }
+
+    private fun closePanelOrDismiss() {
+        if (conversationActive) closeConversationPanel() else dismissAndStop()
+    }
+
+    private fun endConversation() {
+        if (!conversationActive) return
+        dismissAndStop()
+    }
+
+    private fun teardownConversation(playEarcon: Boolean) {
+        if (!conversationActive) return
+        conversationActive = false
+        conversationPanelOpen = false
+        expectingSpeech = false
+        listenJob?.cancel()
+        interruptionJob?.cancel()
+        speechInput.cancel()
+        playback.cancelSilently()
+        systemSpeech.release()
+        if (playEarcon && speechSettings?.voiceEarcons != false) earcons.ended()
+        conversationStage = VoiceStage.IDLE
+        VoiceConversationState.end()
+        cursor.hide()
+        speechForeground.endConversation()
+        unregisterScreenOffReceiver()
+        if (startedScreenStream) ScreenStreamService.stop(this)
+        startedScreenStream = false
+        conversationSnapshot = null
+        AndroidAgentLogger.info("Eta voice conversation ended")
+    }
+
+    private fun registerScreenOffReceiver() {
+        if (screenOffReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF && conversationActive) {
+                    AndroidAgentLogger.info("Eta voice conversation ended: screen off")
+                    endConversation()
+                }
+            }
+        }
+        registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
+        screenOffReceiver = receiver
+    }
+
+    private fun unregisterScreenOffReceiver() {
+        screenOffReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenOffReceiver = null
+    }
+
+    /**
+     * What the model sees of the screen for a conversation turn: the wake snapshot for the first
+     * turn after a power-button press, otherwise a fresh cursor-free frame from the live stream
+     * (or Eta's accessibility screenshot, which also excludes Eta's own overlays).
+     */
+    private suspend fun conversationScreen(): EtaAssistantScreenContext.Snapshot {
+        if (useWakeSnapshot) {
+            useWakeSnapshot = false
+            val wake = conversationSnapshot ?: entryScreenContext?.snapshot()
+            conversationSnapshot = null
+            if (wake != null && (wake.image != null || wake.text.isNotBlank())) return wake
+        }
+        return withContext(Dispatchers.IO) { liveScreenSnapshot() }
+    }
+
+    private suspend fun liveScreenSnapshot(): EtaAssistantScreenContext.Snapshot {
+        val started = SystemClock.uptimeMillis()
+        var source = "none"
+        var bitmap: android.graphics.Bitmap? = null
+        if (ScreenFrameHub.running) {
+            bitmap = ScreenFrameHub.cleanBitmap(LIVE_FRAME_TIMEOUT_MS)?.second
+            if (bitmap != null) source = "live_stream"
+        }
+        val service = AgentAccessibilityService.current()
+        if (bitmap == null && service != null) {
+            bitmap = runCatching { service.captureScreenshotExcludingOverlays().bitmap }.getOrNull()
+            if (bitmap != null) source = "accessibility"
+        }
+        val image = bitmap?.let { frame ->
+            runCatching { AgentImageCodec.fromScreenContextBitmap(frame, source = "assistant_live_screen") }
+                .getOrNull()
+                .also { if (!frame.isRecycled) frame.recycle() }
+        }
+        val foreground = runCatching { service?.currentPackageName() }.getOrNull()
+        AndroidAgentLogger.info(
+            "Eta voice conversation screen frame source=$source ok=${image != null} " +
+                "elapsedMs=${SystemClock.uptimeMillis() - started}",
+        )
+        val text = buildString {
+            appendLine("Current screen captured at Unix ms ${System.currentTimeMillis()} during a hands-free voice conversation (Eta's own cursor is not in the image).")
+            if (!foreground.isNullOrBlank()) appendLine("Foreground app: $foreground")
+            appendLine(if (image != null) "A screenshot of the current screen is attached." else "No screenshot was available.")
+            append("The user is speaking; keep spoken replies short and natural.")
+        }
+        return EtaAssistantScreenContext.Snapshot(text, image)
+    }
+
     private fun showWindow() {
         if (windowView != null) return
         val generation = entryGeneration
@@ -409,7 +916,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                         onSuggestionClick = ::submitPrompt,
                         onSubmit = ::submitInput,
                         onStop = ::stopCurrentRun,
-                        onClose = ::dismissAndStop,
+                        onClose = ::closePanelOrDismiss,
                         canOpenConversation = activeRunId == null &&
                             uiState.messages.any { message ->
                                 message is AgentMessageUi && message.content.isNotBlank()
@@ -475,7 +982,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             AndroidAgentLogger.warn("Eta assistant overlay back dispatcher unavailable")
             return
         }
-        val callback = OnBackInvokedCallback(::dismissAndStop)
+        val callback = OnBackInvokedCallback(::closePanelOrDismiss)
         dispatcher.registerOnBackInvokedCallback(
             OnBackInvokedDispatcher.PRIORITY_OVERLAY,
             callback,
@@ -518,6 +1025,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         speechState = EtaSpeechState()
         playback.stop()
         val capture = entryScreenContext
+        val conversationTurn = conversationActive
         inputText.clearText()
         activeRunId = UUID.randomUUID().toString()
         val runId = activeRunId ?: return
@@ -531,7 +1039,11 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         updateSoftInput(visible = false)
         runJob = scope.launch {
             val speechConfig = if (fromSpeech) SpeechSettingsRepository.settings() else null
-            val screen = capture?.snapshot() ?: EtaAssistantScreenContext.Snapshot()
+            val screen = if (conversationTurn) {
+                conversationScreen()
+            } else {
+                capture?.snapshot() ?: EtaAssistantScreenContext.Snapshot()
+            }
             val runImages = listOfNotNull(screen.image)
             val config = AgentModelClient.loadConfig()
             val payload = AgentExternalArchivePayload(
@@ -581,6 +1093,11 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                         messages = finishRunMessages(runId, result),
                     )
                 }
+                if (conversationActive && !conversationPanelOpen) {
+                    val messageId = uiState.messages.filterIsInstance<AgentMessageUi>().lastOrNull()?.id ?: runId
+                    onConversationRunFinished(messageId, result)
+                    return@withContext false
+                }
                 if (!hiddenForForegroundOperation && windowView?.isShown == true && result.ok &&
                     getSystemService(PowerManager::class.java).isInteractive &&
                     speechConfig?.autoSpeak == true && speechConfig.tts != TtsProvider.NONE) {
@@ -609,6 +1126,9 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             if (activeRunId != runId) return@launch
             if (AgentOverlayVisibilityPolicy.shouldDismissEntrySurfaceFor(event)) {
                 hideForForegroundOperation()
+            }
+            if (conversationActive && !conversationPanelOpen && event is AgentEvent.ToolStarted) {
+                cursor.caption(toolDisplayName(resources, event.name), 2_500L)
             }
             if (event is AgentEvent.AssistantBlockDelta) {
                 if (event.kind == AgentEvent.AssistantBlockKind.TOOL_CALL || event.delta.isEmpty()) return@launch
@@ -748,6 +1268,18 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
 
     private fun hideForForegroundOperation(onComplete: ((Boolean) -> Unit)? = null) {
+        if (conversationActive) {
+            // The cursor stays (it never takes touches and is excluded from screenshots);
+            // only the optional text panel steps away from the app the agent operates.
+            EtaVoiceInteractionSession.requestHideForForegroundOperation(this)
+            if (conversationPanelOpen) {
+                conversationPanelOpen = false
+                removeWindow(onComplete)
+            } else {
+                onComplete?.invoke(true)
+            }
+            return
+        }
         hiddenForForegroundOperation = true
         EtaVoiceInteractionSession.requestHideForForegroundOperation(this)
         removeWindow(onComplete)
@@ -825,6 +1357,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
 
     private fun dismissAndStop() {
+        if (conversationActive) teardownConversation(playEarcon = true)
         if (dismissalJob?.isActive == true) return
         entryGeneration++
         EtaAssistantScreenContexts.release(entryScreenContext?.id)
@@ -886,6 +1419,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         if (!handoffInProgress) return
         if (handoffExitRequested) return
         AndroidAgentLogger.info("Eta assistant handoff chat ready")
+        if (conversationActive) teardownConversation(playEarcon = false)
         handoffExitRequested = true
         scope.launch(Dispatchers.Main.immediate) {
             delay(HANDOFF_EXIT_DURATION_MS)
@@ -908,11 +1442,22 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         private const val SYNTHETIC_STOPPED = "eta_status:stopped"
         private const val SYNTHETIC_RUNTIME_FAILED = "eta_status:runtime_failed"
         private const val FOREGROUND_DISMISS_TIMEOUT_MS = 2_000L
+        private const val EARCON_GAP_MS = 180L
+        private const val QUICK_NO_SPEECH_MS = 1_500L
+        private const val QUICK_NO_SPEECH_BACKOFF_MS = 1_200L
+        private const val INTERRUPTION_RECHECK_MS = 600L
+        private const val MAX_SILENT_RESTARTS = 6
+        private const val MAX_SPEECH_FAILURES = 3
+        private const val SPEECH_RETRY_DELAY_MS = 1_500L
+        private const val LIVE_FRAME_TIMEOUT_MS = 700L
         internal const val FRESH_ENTRY_COALESCE_WINDOW_MS = 5_000L
         private val mainHandler = Handler(Looper.getMainLooper())
 
         @Volatile
         private var activeService: EtaAssistantOverlayService? = null
+
+        /** True while the hands-free conversation runs; the system session must not end it. */
+        fun isConversationActive(): Boolean = activeService?.conversationActive == true
 
         fun hasFreshVisibleEntry(nowUptimeMs: Long = SystemClock.uptimeMillis()): Boolean =
             activeService?.isFreshVisibleEntry(nowUptimeMs) == true

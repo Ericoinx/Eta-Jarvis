@@ -28,6 +28,8 @@ import io.github.mangi.eta.agent.voice.audio.SpeechRecorder
 import io.github.mangi.eta.agent.voice.audio.collectSpeechAudio
 import io.github.mangi.eta.agent.voice.audio.speechFailure
 import io.github.mangi.eta.agent.voice.audio.validateSpeechSettings
+import io.github.mangi.eta.agent.voice.conversation.VoiceActivityDetector
+import io.github.mangi.eta.agent.voice.conversation.collectEndpointedSpeech
 
 internal data class SpeechInputState(
     val phase: EtaSpeechPhase = EtaSpeechPhase.IDLE,
@@ -35,6 +37,7 @@ internal data class SpeechInputState(
     val level: Float = 0f,
     val progress: String = "",
     val error: String? = null,
+    val errorCode: SpeechErrorCode? = null,
     val configureAvailable: Boolean = false,
     val holdToTalk: Boolean = false,
 ) {
@@ -68,6 +71,8 @@ internal class SpeechInputController(
     private val loadSettings: suspend () -> SpeechSettings = SpeechSettingsRepository::settings,
     private val loadCredentials: suspend () -> SpeechCredentials = { SpeechSettingsRepository.credentials(context) },
     private val onHoldResult: ((String) -> Unit)? = null,
+    /** True while the continuous voice conversation owns this controller. */
+    private val conversation: () -> Boolean = { false },
     private val onResult: (String) -> Unit,
 ) {
     private val mutableState = MutableStateFlow(SpeechInputState())
@@ -99,7 +104,12 @@ internal class SpeechInputController(
                 val rawSecrets = credentials ?: loadCredentials()
                 val (config, secrets) = SpeechSettingsRepository.resolveDeepSeekFallback(rawConfig, rawSecrets)
                 validateSpeechSettings(config, secrets, synthesis = false)
-                val endpointSilenceMs = if (automaticEndpoint && !holdToTalk) config.autoSendSilenceMs else 0
+                val conversationMode = conversation()
+                val endpointSilenceMs = when {
+                    !automaticEndpoint || holdToTalk -> 0
+                    conversationMode && config.autoSendSilenceMs <= 0 -> SpeechSettings.CONVERSATION_FALLBACK_SILENCE_MS
+                    else -> config.autoSendSilenceMs
+                }
                 val audio = createRecorder()
                 recorder = audio
                 fun update(transform: (SpeechInputState) -> SpeechInputState) {
@@ -170,7 +180,21 @@ internal class SpeechInputController(
                             )
                         } else {
                             begin()
-                            val wav = withTimeout(65_000) { collectSpeechAudio(audio.frames) }
+                            val wav = withTimeout(65_000) {
+                                if (endpointSilenceMs > 0) {
+                                    // On-device end-of-speech detection for upload-style ASR providers.
+                                    collectEndpointedSpeech(
+                                        frames = audio.frames,
+                                        vad = VoiceActivityDetector(
+                                            endSilenceMs = endpointSilenceMs,
+                                            noSpeechTimeoutMs = if (conversationMode) CONVERSATION_NO_SPEECH_RESTART_MS else 0,
+                                        ),
+                                        onEndpoint = { audio.finish() },
+                                    )
+                                } else {
+                                    collectSpeechAudio(audio.frames)
+                                }
+                            }
                             // 关闭通道可能同步唤醒收集器，旧会话不能在取消传播完成前启动请求。
                             coroutineContext.ensureActive()
                             if (generation != session) throw CancellationException("Speech session replaced")
@@ -207,6 +231,7 @@ internal class SpeechInputController(
                     cancel()
                     mutableState.value = SpeechInputState(
                         error = failure.userMessage,
+                        errorCode = failure.code,
                         configureAvailable = failure.code == SpeechErrorCode.CONFIGURATION ||
                             failure.code == SpeechErrorCode.CREDENTIALS ||
                             failure.code == SpeechErrorCode.AUTHENTICATION,
@@ -266,3 +291,6 @@ internal class SpeechInputController(
         capturing = false
     }
 }
+
+/** A conversation turn with no speech restarts the microphone quietly instead of uploading silence. */
+private const val CONVERSATION_NO_SPEECH_RESTART_MS = 15_000

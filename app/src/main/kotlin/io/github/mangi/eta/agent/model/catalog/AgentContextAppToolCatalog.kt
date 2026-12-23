@@ -158,6 +158,48 @@ internal object AgentContextAppToolCatalog {
             )
             .put(
                 AgentToolSchema.function(
+                    name = "watch_screen",
+                    description = "Look at the phone's main screen through the live screen stream (about 20 fps, provider-independent) without a new screenshot request. " +
+                        "mode=latest returns the current frame immediately; mode=until_change waits until the picture changes (for example after a tap or while a page loads); " +
+                        "mode=until_stable waits until animations and loading settle. The returned image never contains Eta's own cursor. " +
+                        "Use it to verify the result of an action, follow something that changes, or answer questions about what is on screen. " +
+                        "Point at things in the image with coordinate_space=normalized (0-999); element indices and observation_id still come from observe_screen. " +
+                        "If the stream is unavailable, use observe_screen with include_screenshot=true.",
+                    parameters = JSONObject()
+                        .put("type", "object")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "mode",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("enum", JSONArray().put("latest").put("until_change").put("until_stable"))
+                                        .put("default", "latest")
+                                        .put("description", "latest, until_change or until_stable"),
+                                )
+                                .put(
+                                    "timeout_ms",
+                                    JSONObject()
+                                        .put("type", "integer")
+                                        .put("minimum", 200)
+                                        .put("maximum", 10_000)
+                                        .put("default", 3_000)
+                                        .put("description", "Longest wait for until_change / until_stable"),
+                                )
+                                .put(
+                                    "include_image",
+                                    JSONObject()
+                                        .put("type", "boolean")
+                                        .put("default", true)
+                                        .put("description", "Attach the frame image; false only reports whether the screen changed"),
+                                ),
+                        )
+                        .put("additionalProperties", false),
+                )
+            )
+            .put(
+                AgentToolSchema.function(
                     name = "release_gui",
                     description = "结束当前手机操作阶段并释放操作权，让其他会话使用手机。纯思考、网页、Shell 或文件工作不需要继续占用手机。释放后旧观察、节点与坐标全部失效；再次操作前先 observe_screen。没有持有操作权时调用也会成功。",
                     parameters = JSONObject()

@@ -193,7 +193,7 @@
     <string name="speech_doubao_asr_model_name_hint">Model name request.model_name (optional, default bigmodel)</string>
     <string name="speech_doubao_connection_advanced_note">Leave Base URL as default for Volcengine China; enable legacy auth only for App ID + Access Token credentials.</string>
     <string name="speech_doubao_v3_connection_advanced_note">Seed TTS 3.0 only supports new-console API Key auth and defaults to voice.cn-beijing.volces.com.</string>
-    <string name="speech_asr_note_openai">Uploads recorded WAV to /audio/transcriptions after recording ends; no live preview or auto-send on pause.</string>
+    <string name="speech_asr_note_openai">Uploads recorded WAV to /audio/transcriptions after recording ends; no live preview. Eta detects the end of speech on the device, so a pause can send automatically.</string>
     <string name="speech_openai_asr_connection_note">Enter an API Key and base URL containing /v1 (without /audio/transcriptions). Compatible with OpenAI, Groq, SiliconFlow, and gateways.</string>
     <string name="speech_openai_tts_connection_note">Enter an API Key and base URL containing /v1 (without /audio/speech). Requests 24 kHz PCM16 or 24 kHz WAV.</string>
     <string name="speech_openai_voice_note">Presets cover standard OpenAI voices; for third-party or self-hosted servers, choose Custom voice and enter a supported Voice ID.</string>
@@ -281,4 +281,30 @@
     <string name="speech_account_voice_cat_designed">Designed</string>
     <string name="speech_account_voice_cat_system">System</string>
     <string name="speech_account_voice_cat_other">Other</string>
+    <!-- Continuous voice conversation, floating cursor and live screen stream -->
+    <string name="speech_group_conversation">Voice conversation</string>
+    <string name="speech_conversation_mode">Hands-free conversation</string>
+    <string name="speech_conversation_mode_summary">The power button starts a live conversation with a small floating cursor instead of the bottom panel: Eta listens, detects when you stop talking, acts, speaks the reply and listens again</string>
+    <string name="speech_conversation_earcons">Listening tones</string>
+    <string name="speech_conversation_earcons_summary">Short tones when Eta starts listening, accepts what you said and ends the conversation</string>
+    <string name="speech_conversation_stop_phrases">End by voice</string>
+    <string name="speech_conversation_stop_phrases_summary">Saying only \"stop\", \"exit\", \"goodbye\" or \"that\'s all\" (also بسه / خداحافظ / تمام) ends the conversation</string>
+    <string name="speech_conversation_system_tts">System voice fallback</string>
+    <string name="speech_conversation_system_tts_summary">Speak replies with Android\'s text-to-speech when no speech service is set or it fails</string>
+    <string name="speech_conversation_screen_stream">Live screen stream</string>
+    <string name="speech_conversation_screen_stream_summary">While a conversation runs, Eta keeps a live view of the screen (about 20 fps, Android screen capture) so it can look, act and check results quickly. Android asks for permission when a conversation starts</string>
+    <string name="speech_conversation_note">Pauses never end the conversation. To end it, tap the cursor while it is listening, say a stop phrase, or use End conversation in the notification. Tap the cursor while Eta is thinking or speaking to interrupt; long-press it to open the text panel. Turning the screen off also ends it.</string>
+    <string name="voice_conversation_notification_title">Eta voice conversation</string>
+    <string name="voice_conversation_notification_text">Listening for your next request. Tap the cursor or say \"stop\" to end.</string>
+    <string name="voice_conversation_end">End conversation</string>
+    <string name="voice_conversation_paused">Listening paused</string>
+    <string name="voice_conversation_paused_hint">Press the power button to talk again, tap the cursor to end, or long-press it for the text panel.</string>
+    <string name="voice_conversation_no_reply">No reply to read aloud. Listening again.</string>
+    <string name="voice_conversation_run_failed">That did not work. Listening again.</string>
+    <string name="screen_stream_channel">Live screen stream</string>
+    <string name="screen_stream_title">Eta is viewing the screen</string>
+    <string name="screen_stream_text">Live frames for the voice assistant. They stay on this device until a request needs one.</string>
+    <string name="screen_stream_stop">Stop viewing</string>
+    <string name="tool_watch_screen">Watch live screen</string>
+    <string name="tool_watch_screen_description">Look at the live screen stream (about 20 fps): the current frame, or wait until the screen changes or settles to check an action\'s result.</string>
 </resources>

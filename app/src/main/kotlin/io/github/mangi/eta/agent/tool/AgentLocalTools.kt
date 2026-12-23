@@ -303,6 +303,7 @@ internal class AgentLocalTools(
                     else textResult(webTools.execute(effectiveName, args))
                 }
                 "observe_screen" -> guiTools.observeScreen(args, guiGeneration)
+                "watch_screen" -> guiTools.watchScreen(args)
                 "release_gui" -> {
                     guiTools.clearObservation()
                     guiControl?.release()

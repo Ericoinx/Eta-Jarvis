@@ -59,6 +59,7 @@ import io.github.mangi.eta.agent.runtime.archive.AgentRuntimeResultStore
 import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeImageTransfer
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
+import io.github.mangi.eta.agent.voice.conversation.VoiceConversationState
 import io.github.mangi.eta.agent.runtime.ipc.AgentUiHandoffPayload
 import io.github.mangi.eta.agent.runtime.ipc.AgentWireText
 
@@ -1225,7 +1226,11 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         overlayHost.overlayState = finalState
 
         val run = displayedRun
-        if (AgentOverlayVisibilityPolicy.shouldShowResultCard(
+        // A hands-free voice conversation speaks the result and keeps listening; the half-screen
+        // result card would cover the app, so it is skipped for those runs only.
+        val voiceConversationRun = VoiceConversationState.active &&
+            run?.request?.handoff?.source == AgentRuntimeWire.ETA_VOICE_HANDOFF_SOURCE
+        if (!voiceConversationRun && AgentOverlayVisibilityPolicy.shouldShowResultCard(
                 hasExecutedForegroundTool = run?.hasExecutedForegroundTool == true,
                 handoffSource = run?.request?.handoff?.source,
                 etaUiInForeground = MainActivity.isInForeground,

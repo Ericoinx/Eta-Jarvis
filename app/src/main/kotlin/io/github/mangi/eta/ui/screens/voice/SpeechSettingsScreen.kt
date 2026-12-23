@@ -62,5 +62,50 @@ internal fun SpeechSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> 
                 SpeechNote(stringResource(R.string.speech_overview_note))
             }
         }
+        item(key = "conversation") {
+            Column {
+                SpeechGroupCard(title = stringResource(R.string.speech_group_conversation)) {
+                    fun save(next: io.github.mangi.eta.data.model.SpeechSettings) {
+                        scope.launch { SpeechSettingsRepository.save(next) }
+                    }
+                    SwitchPreference(
+                        title = stringResource(R.string.speech_conversation_mode),
+                        summary = stringResource(R.string.speech_conversation_mode_summary),
+                        checked = current.voiceConversationMode,
+                        enabled = current.recognitionEnabled,
+                        onCheckedChange = { save(current.copy(voiceConversationMode = it)) },
+                    )
+                    SwitchPreference(
+                        title = stringResource(R.string.speech_conversation_earcons),
+                        summary = stringResource(R.string.speech_conversation_earcons_summary),
+                        checked = current.voiceEarcons,
+                        enabled = current.voiceConversationMode,
+                        onCheckedChange = { save(current.copy(voiceEarcons = it)) },
+                    )
+                    SwitchPreference(
+                        title = stringResource(R.string.speech_conversation_stop_phrases),
+                        summary = stringResource(R.string.speech_conversation_stop_phrases_summary),
+                        checked = current.voiceStopPhrases,
+                        enabled = current.voiceConversationMode,
+                        onCheckedChange = { save(current.copy(voiceStopPhrases = it)) },
+                    )
+                    SwitchPreference(
+                        title = stringResource(R.string.speech_conversation_system_tts),
+                        summary = stringResource(R.string.speech_conversation_system_tts_summary),
+                        checked = current.voiceSystemTtsFallback,
+                        enabled = current.voiceConversationMode,
+                        onCheckedChange = { save(current.copy(voiceSystemTtsFallback = it)) },
+                    )
+                    SwitchPreference(
+                        title = stringResource(R.string.speech_conversation_screen_stream),
+                        summary = stringResource(R.string.speech_conversation_screen_stream_summary),
+                        checked = current.voiceScreenStream,
+                        enabled = current.voiceConversationMode,
+                        onCheckedChange = { save(current.copy(voiceScreenStream = it)) },
+                    )
+                }
+                SpeechNote(stringResource(R.string.speech_conversation_note))
+            }
+        }
     }
 }
