@@ -14,6 +14,50 @@ internal object AssistantScreenContextProjection {
     fun attach(message: AgentMessage.User, context: String): AgentMessage.User =
         if (context.isBlank()) message else message.copy(screenContext = bound(context))
 
+    const val SCREENSHOT_OMITTED = "[screenshot omitted]"
+
+    /**
+     * Assistant (voice) runs only: the model gets one screenshot, the newest. Older screen images
+     * (the wake frame once a tool returned a newer frame, earlier observation frames) become
+     * [SCREENSHOT_OMITTED] text. [newerToolImages] means a tool result carries the newest image.
+     * Must run before [project], which clears the screen-context marker.
+     */
+    fun latestScreenOnly(messages: List<AgentMessage>, newerToolImages: Boolean = false): List<AgentMessage> {
+        if (messages.none { it is AgentMessage.User && it.screenContext.isNotBlank() }) return messages
+        val lastImageIndex = if (newerToolImages) {
+            -1
+        } else {
+            messages.indexOfLast { message ->
+                message is AgentMessage.User && message.parts.any { it is AgentUserContentPart.Image }
+            }
+        }
+        var changed = false
+        val result = messages.mapIndexed { index, message ->
+            if (index == lastImageIndex || message !is AgentMessage.User ||
+                message.parts.none { it is AgentUserContentPart.Image }
+            ) {
+                message
+            } else {
+                changed = true
+                var omitted = false
+                message.copy(
+                    parts = buildList {
+                        message.parts.forEach { part ->
+                            if (part is AgentUserContentPart.Image) {
+                                if (!omitted) add(AgentUserContentPart.Text(SCREENSHOT_OMITTED))
+                                omitted = true
+                            } else {
+                                add(part)
+                            }
+                        }
+                    },
+                    structuredContent = true,
+                )
+            }
+        }
+        return if (changed) result else messages
+    }
+
     /** 仅投影到 Provider 请求，不把自动采集内容拼进用户原话或持久上下文。 */
     fun project(messages: List<AgentMessage>): List<AgentMessage> {
         if (messages.none { it is AgentMessage.User && it.screenContext.isNotBlank() }) {

@@ -91,6 +91,16 @@ internal object OpenAiRequestMessages {
                                     .put("type", "image_url")
                                     .put("image_url", JSONObject().put("url", part.reference)),
                             )
+                        // OpenAI-style audio input in chat/completions (Kaggle direct, gpt-4o-audio, Gemini compat).
+                        is AgentUserContentPart.Audio ->
+                            parts.put(
+                                JSONObject()
+                                    .put("type", "input_audio")
+                                    .put(
+                                        "input_audio",
+                                        JSONObject().put("data", part.base64).put("format", part.format),
+                                    ),
+                            )
                     }
                 }
             }

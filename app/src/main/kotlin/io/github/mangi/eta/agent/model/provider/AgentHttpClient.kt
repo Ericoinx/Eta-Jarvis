@@ -19,7 +19,9 @@ internal object AgentHttpClient {
     val modelClient: OkHttpClient by lazy {
         client.newBuilder()
             .readTimeout(MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 

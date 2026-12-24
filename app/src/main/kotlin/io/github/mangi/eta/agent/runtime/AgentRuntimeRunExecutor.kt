@@ -60,6 +60,7 @@ import io.github.mangi.eta.agent.runtime.archive.AgentRunCheckpointStore
 import io.github.mangi.eta.agent.runtime.archive.recoveryProjection
 import io.github.mangi.eta.agent.runtime.ipc.AgentEvent
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
+import io.github.mangi.eta.agent.voice.conversation.VoiceTurnAudio
 import io.github.mangi.eta.agent.runtime.ipc.AgentUiHandoffPayload
 
 /**
@@ -559,6 +560,7 @@ internal class AgentRuntimeRunExecutor(
                 capabilitiesProvider = { AgentToolCapabilities.capture(appContext) },
                 prompt = request.prompt,
                 assistantScreenContext = request.assistantScreenContext,
+                inputAudioPath = VoiceTurnAudio.validatedPath(appContext, request.inputAudioPath),
                 extraSystemContext = extraSystemContext,
                 deviceProfile = deviceProfile,
                 toolFilter = scheduledToolFilter,

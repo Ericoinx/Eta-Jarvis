@@ -231,10 +231,11 @@ internal object ScreenFrameHub {
     data class VisualCheck(val changed: Boolean, val settled: Boolean, val waitedMs: Long, val frames: Int)
 
     /**
-     * After an action: wait (bounded) until the picture differs from the one before the action and
-     * then holds still for [stableMs]. Returns null when no live stream is running.
+     * After an action: adaptive settle. Returns as soon as the picture differs from the one before the
+     * action (and has held for [stableMs], 0 = the first changed frame), or after [maxWaitMs] (~300 ms).
+     * Returns null when no live stream is running.
      */
-    suspend fun awaitVisualResult(maxWaitMs: Long = 600L, stableMs: Long = 150L): VisualCheck? {
+    suspend fun awaitVisualResult(maxWaitMs: Long = 300L, stableMs: Long = 0L): VisualCheck? {
         if (!running || latest == null) return null
         val before = actionSignature
         val started = SystemClock.uptimeMillis()

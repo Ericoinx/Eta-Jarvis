@@ -174,6 +174,9 @@ internal object ResponsesRequestBuilder {
                     is AgentUserContentPart.Text -> content.put(
                         JSONObject().put("type", "input_text").put("text", part.text),
                     )
+                    is AgentUserContentPart.Audio -> content.put(
+                        JSONObject().put("type", "input_text").put("text", AgentUserContentPart.Audio.UNSUPPORTED),
+                    )
                     is AgentUserContentPart.Image ->
                         if (part.reference.isNotBlank()) {
                             content.put(JSONObject().put("type", "input_image").put("image_url", part.reference))

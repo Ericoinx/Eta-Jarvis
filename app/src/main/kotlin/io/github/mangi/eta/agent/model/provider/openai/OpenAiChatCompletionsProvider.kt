@@ -27,6 +27,8 @@ import io.github.mangi.eta.agent.model.toOpenAiJsonArray
 import io.github.mangi.eta.agent.runtime.AgentRunController
 import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.data.model.OpenAiEndpointMode
+import io.github.mangi.eta.data.model.ProviderAuthModes
+import io.github.mangi.eta.agent.model.provider.kaggle.KaggleModelProxy
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -58,21 +60,8 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         require(config.openAiEndpointMode == OpenAiEndpointMode.CHAT_COMPLETIONS) {
             AppStrings.get(R.string.provider_err_not_chat_completions_api, "当前 Provider 未配置为 Chat Completions API")
         }
-        val url = ProviderUrls.openAiChatCompletionsUrl(config.baseUrl)
-        val headers = Headers.Builder()
-            .add("Content-Type", "application/json; charset=utf-8")
-            .add("Accept", "text/event-stream")
-            .apply {
-                if (config.apiKey.isNotBlank()) {
-                    add("Authorization", "Bearer ${config.apiKey}")
-                }
-            }
-            .also {
-                ProviderRequestHeaders.mergeInto(
-                    it, config.baseUrl, config.customHeaders, request.sessionId, config.authMode, config.model,
-                )
-            }
-            .build()
+        val kaggle = config.authMode == ProviderAuthModes.API_KEY &&
+            KaggleModelProxy.isKaggle(config.providerId, config.baseUrl)
 
         val requestJson = buildRequestJson(config, request.messages, request.effectiveTools, request.purpose).apply {
             if (request.purpose == ProviderRequestPurpose.COMPACTION) {
@@ -91,34 +80,63 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             OpenAiRequestMessages.referencedWireIds(requestJson.optJSONArray("messages"))
         val requestBody = requestJson.toString().toRequestBody(JSON_MEDIA_TYPE)
 
-        val httpRequest = Request.Builder()
-            .url(url)
-            .headers(headers)
-            .post(requestBody)
-            .build()
-
         runController.throwIfCancelled()
         onEvent(ProviderEvent.RequestStarted)
-        return AuthorizedProviderHttp.execute(
-            client = AgentHttpClient.modelClient(request.purpose),
-            providerId = config.providerId,
-            authMode = config.authMode,
-            request = httpRequest,
-            controller = runController,
-        ) { response ->
-            onEvent(ProviderEvent.ResponseHeaders(response.code))
-            if (!response.isSuccessful) {
-                throw AgentModelFailure.http(response.code, response.peekBody(16_384).string())
+        // Kaggle (direct): a 401 from the proxy re-mints the proxy token and retries once.
+        var forceTokenRefresh = false
+        while (true) {
+            val kaggleSession = if (kaggle) KaggleModelProxy.session(config.apiKey, forceTokenRefresh) else null
+            val url = kaggleSession?.let(KaggleModelProxy::chatCompletionsUrl)
+                ?: ProviderUrls.openAiChatCompletionsUrl(config.baseUrl)
+            val bearer = kaggleSession?.token ?: config.apiKey
+            val headers = Headers.Builder()
+                .add("Content-Type", "application/json; charset=utf-8")
+                .add("Accept", "text/event-stream")
+                .apply {
+                    if (bearer.isNotBlank()) {
+                        add("Authorization", "Bearer $bearer")
+                    }
+                }
+                .also {
+                    ProviderRequestHeaders.mergeInto(
+                        it, config.baseUrl, config.customHeaders, request.sessionId, config.authMode, config.model,
+                    )
+                }
+                .build()
+
+            val httpRequest = Request.Builder()
+                .url(url)
+                .headers(headers)
+                .post(requestBody)
+                .build()
+
+            val response: ProviderResponse? = AuthorizedProviderHttp.execute(
+                client = AgentHttpClient.modelClient(request.purpose),
+                providerId = config.providerId,
+                authMode = config.authMode,
+                request = httpRequest,
+                controller = runController,
+            ) { response ->
+                if (kaggleSession != null && response.code == 401 && !forceTokenRefresh) {
+                    return@execute null
+                }
+                onEvent(ProviderEvent.ResponseHeaders(response.code))
+                if (!response.isSuccessful) {
+                    throw AgentModelFailure.http(response.code, response.peekBody(16_384).string())
+                }
+                val assistantMessage = OpenAiChatCompletionsStream.read(
+                    stream = response.body.byteStream(),
+                    runController = runController,
+                    existingToolCallIds = existingToolCallIds,
+                    origin = ProtocolCompat.replayOrigin(EndpointKind.CHAT_COMPLETIONS, config),
+                    onEvent = onEvent,
+                )
+                onEvent(ProviderEvent.Completed(assistantMessage.rawStopReason.ifBlank { null }))
+                ProviderResponse(assistantMessage)
             }
-            val assistantMessage = OpenAiChatCompletionsStream.read(
-                stream = response.body.byteStream(),
-                runController = runController,
-                existingToolCallIds = existingToolCallIds,
-                origin = ProtocolCompat.replayOrigin(EndpointKind.CHAT_COMPLETIONS, config),
-                onEvent = onEvent,
-            )
-            onEvent(ProviderEvent.Completed(assistantMessage.rawStopReason.ifBlank { null }))
-            ProviderResponse(assistantMessage)
+            if (response != null) return response
+            KaggleModelProxy.invalidate()
+            forceTokenRefresh = true
         }
     }
 

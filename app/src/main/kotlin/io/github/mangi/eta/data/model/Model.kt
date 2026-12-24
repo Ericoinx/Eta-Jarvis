@@ -77,6 +77,7 @@ data class Model(
     companion object {
         const val TEXT_MODALITY = "text"
         const val IMAGE_MODALITY = "image"
+        const val AUDIO_MODALITY = "audio"
         val KNOWN_REASONING_FIELDS: Set<String> = setOf(
             "reasoning_content",
             "reasoning",

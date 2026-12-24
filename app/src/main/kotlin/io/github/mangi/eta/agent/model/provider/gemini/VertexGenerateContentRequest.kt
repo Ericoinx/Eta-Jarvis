@@ -315,6 +315,9 @@ internal object VertexContentHistory {
             when (part) {
                 is AgentUserContentPart.Text -> converted.put(JSONObject().put("text", part.text))
                 is AgentUserContentPart.Image -> converted.put(imagePart(part.reference, part.mimeType))
+                is AgentUserContentPart.Audio -> converted.put(
+                    JSONObject().put("inlineData", JSONObject().put("mimeType", part.mimeType).put("data", part.base64)),
+                )
             }
         }
         return converted

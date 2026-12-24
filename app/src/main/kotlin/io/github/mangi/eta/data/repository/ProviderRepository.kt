@@ -25,6 +25,7 @@ import io.github.mangi.eta.data.model.withApiKey
 import io.github.mangi.eta.data.model.withModels
 import io.github.mangi.eta.data.model.withSortOrder
 import io.github.mangi.eta.data.provider.BuiltinProviders
+import io.github.mangi.eta.agent.model.provider.kaggle.KaggleModelProxy
 import io.github.mangi.eta.data.provider.OfficialModelCatalog
 import io.github.mangi.eta.data.provider.ProviderSourceRegistry
 import io.github.mangi.eta.data.model.ProviderSourceTypes
@@ -50,6 +51,7 @@ internal object ProviderRepository {
     fun init(context: Context) {
         applicationContext = context.applicationContext
         ProviderCredentialRepository.init(context)
+        KaggleCredentialStore.init(context)
     }
 
     fun cachedProviders(): List<ProviderSetting> = cachedProviders
@@ -83,14 +85,15 @@ internal object ProviderRepository {
     suspend fun addProvider(provider: ProviderSetting): ProviderSetting {
         val added = mutationMutex.withLock {
             val nextOrder = (allProviders().maxOfOrNull { it.sortOrder } ?: -1) + 1
-            provider.withSortOrder(nextOrder).also { replaceProvider(it) }
+            sealKaggleSecret(provider).withSortOrder(nextOrder).also { replaceProvider(it) }
         }
         repairSelection()
         return added
     }
 
-    suspend fun updateProvider(provider: ProviderSetting) {
+    suspend fun updateProvider(update: ProviderSetting) {
         mutationMutex.withLock {
+            val provider = sealKaggleSecret(update)
             val previous = requireNotNull(providerById(provider.id)) {
                 AppStrings.get(R.string.repo_err_provider_not_found, "Provider 不存在")
             }
@@ -277,6 +280,22 @@ internal object ProviderRepository {
     }
 
     fun newId(): String = UUID.randomUUID().toString()
+
+    /**
+     * Kaggle (direct): the Kaggle API token typed into the API key field goes to the AndroidKeyStore
+     * encrypted store; the database row only keeps [KaggleCredentialStore.SENTINEL].
+     */
+    private suspend fun sealKaggleSecret(provider: ProviderSetting): ProviderSetting {
+        if (provider.authMode != ProviderAuthModes.API_KEY) return provider
+        if (!KaggleModelProxy.isKaggle(provider.id, provider.baseUrl)) return provider
+        val key = provider.apiKey.trim()
+        if (key == KaggleCredentialStore.SENTINEL) return provider
+        withContext(Dispatchers.IO) {
+            if (key.isEmpty()) KaggleCredentialStore.clear() else KaggleCredentialStore.setApiToken(key)
+            KaggleModelProxy.invalidate()
+        }
+        return if (key.isEmpty()) provider else provider.withApiKey(KaggleCredentialStore.SENTINEL)
+    }
 
     private suspend fun forgetCredentials(providerId: String) = withContext(Dispatchers.IO) {
         ProviderCredentialRepository.forget(providerId)

@@ -298,6 +298,27 @@ internal sealed interface AgentUserContentPart {
         val reference: String,
         val mimeType: String = "",
     ) : AgentUserContentPart
+
+    /**
+     * The user's spoken turn as recorded audio (voice conversation with "Send audio directly to
+     * model"). Only lives for the current run: the wire adapters inline it, the durable codec keeps
+     * [PLACEHOLDER] text instead.
+     */
+    data class Audio(
+        val path: String,
+        val format: String = "wav",
+    ) : AgentUserContentPart {
+        val base64: String by lazy {
+            java.util.Base64.getEncoder().encodeToString(java.io.File(path).readBytes())
+        }
+
+        val mimeType: String get() = "audio/$format"
+
+        companion object {
+            const val PLACEHOLDER = "[voice message]"
+            const val UNSUPPORTED = "[voice message: this API does not accept audio input]"
+        }
+    }
 }
 
 internal sealed interface AgentAssistantBlock {

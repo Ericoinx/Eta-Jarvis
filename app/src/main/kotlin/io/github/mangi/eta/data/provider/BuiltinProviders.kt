@@ -6,6 +6,9 @@ import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.data.model.AnthropicProviderSetting
 import io.github.mangi.eta.data.model.ApiProtocol
 import io.github.mangi.eta.data.model.GeminiProviderSetting
+import io.github.mangi.eta.data.model.Model
+import io.github.mangi.eta.data.model.ModelSource
+import io.github.mangi.eta.agent.model.provider.kaggle.KaggleModelProxy
 import io.github.mangi.eta.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.eta.data.model.OpenAiEndpointMode
 import io.github.mangi.eta.data.model.ProviderSetting
@@ -38,6 +41,36 @@ internal object BuiltinProviders {
     const val STEPFUN_ID = "builtin-stepfun"
     const val OPENROUTER_ID = "builtin-openrouter"
     const val SILICONFLOW_ID = "builtin-siliconflow"
+    const val KAGGLE_ID = "builtin-kaggle"
+
+    /** Kaggle Model Proxy models that answered chat/completions when this preset was written. */
+    val KAGGLE_MODELS: List<Model> = listOf(
+        "google/gemini-3.1-flash-lite-preview" to "Gemini 3.1 Flash Lite (preview)",
+        "google/gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite",
+        "google/gemini-3-flash-preview" to "Gemini 3 Flash (preview)",
+        "google/gemini-3.6-flash" to "Gemini 3.6 Flash",
+        "anthropic/claude-sonnet-5@default" to "Claude Sonnet 5",
+        "openai/gpt-5.4-nano-2026-03-17" to "GPT-5.4 nano",
+        "openai/gpt-oss-120b" to "gpt-oss-120b",
+    ).mapIndexed { index, (modelId, displayName) ->
+        val vision = !modelId.startsWith("openai/gpt-oss")
+        val audio = modelId.startsWith("google/gemini")
+        Model(
+            id = "kaggle-" + modelId.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-'),
+            modelId = modelId,
+            displayName = displayName,
+            isBuiltIn = true,
+            sortOrder = index,
+            inputModalities = buildList {
+                add(Model.TEXT_MODALITY)
+                if (vision) add(Model.IMAGE_MODALITY)
+                if (audio) add(Model.AUDIO_MODALITY)
+            },
+            toolCall = true,
+            source = ModelSource.CATALOG,
+            createdAt = 0L,
+        )
+    }
 
     val PROVIDERS: List<ProviderSetting> = listOf(
         OpenAiCompatibleProviderSetting(
@@ -177,6 +210,17 @@ internal object BuiltinProviders {
             isBuiltIn = true,
             sortOrder = 14,
             systemPrompt = DEFAULT_SYSTEM_PROMPT,
+        ),
+        OpenAiCompatibleProviderSetting(
+            id = KAGGLE_ID,
+            name = "Kaggle (direct)",
+            baseUrl = KaggleModelProxy.DEFAULT_BASE_URL,
+            sourceType = ProviderSourceTypes.KAGGLE,
+            isBuiltIn = true,
+            sortOrder = 15,
+            systemPrompt = DEFAULT_SYSTEM_PROMPT,
+            endpointMode = OpenAiEndpointMode.CHAT_COMPLETIONS,
+            models = KAGGLE_MODELS,
         ),
     )
 

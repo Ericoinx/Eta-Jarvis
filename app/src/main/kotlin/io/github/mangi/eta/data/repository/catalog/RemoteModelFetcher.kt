@@ -40,6 +40,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import io.github.mangi.eta.agent.model.provider.kaggle.KaggleModelProxy
 import io.github.mangi.eta.data.repository.ProviderCredentialRepository
 
 internal object RemoteModelFetcher {
@@ -219,14 +220,24 @@ internal object RemoteModelFetcher {
     ): List<Model> {
         val profile = ProviderConnectionProfile.forAuthMode(provider.authMode)
         val baseUrl = baseUrlOverride ?: profile?.baseUrl ?: provider.baseUrl
+        // Kaggle (direct): list models with a proxy token minted from the stored Kaggle API token.
+        val kaggleSession = if (profile == null && KaggleModelProxy.isKaggle(provider.id, provider.baseUrl)) {
+            KaggleModelProxy.session(provider.apiKey)
+        } else null
+        if (kaggleSession != null) {
+            // The Kaggle Model Proxy has no /models list: minting the token checks the Kaggle API token,
+            // and the known chat models are offered.
+            return BuiltinProviders.KAGGLE_MODELS.map { it.copy(source = ModelSource.REMOTE, isBuiltIn = false) }
+        }
         val request = Request.Builder()
-            .url(profile?.modelsUrl ?: ProviderUrls.openAiModelsUrl(baseUrl))
+            .url(kaggleSession?.let(KaggleModelProxy::modelsUrl) ?: profile?.modelsUrl ?: ProviderUrls.openAiModelsUrl(baseUrl))
             .headers(
                 okhttp3.Headers.Builder()
                     .add("Accept", "application/json")
                     .apply {
-                        if (profile == null && provider.apiKey.isNotBlank()) {
-                            add("Authorization", "Bearer ${provider.apiKey}")
+                        val bearer = kaggleSession?.token ?: provider.apiKey
+                        if (profile == null && bearer.isNotBlank()) {
+                            add("Authorization", "Bearer $bearer")
                         }
                         ProviderRequestHeaders.mergeInto(
                             this, baseUrl, provider.customHeaders, authMode = provider.authMode,

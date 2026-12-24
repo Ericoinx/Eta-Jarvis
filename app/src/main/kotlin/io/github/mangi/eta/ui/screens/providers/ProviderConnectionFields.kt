@@ -1,5 +1,6 @@
 package io.github.mangi.eta.ui.screens.providers
 
+import io.github.mangi.eta.agent.model.provider.kaggle.KaggleModelProxy
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -171,6 +172,14 @@ internal fun ProviderConnectionFields(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (KaggleModelProxy.isKaggle(provider.id, draft.baseUrl)) {
+                Text(
+                    text = stringResource(R.string.kaggle_direct_token_hint),
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+                )
+            }
             if (draft.protocol.isVertexAi) {
                 Spacer(modifier = Modifier.height(12.dp))
                 TextField(

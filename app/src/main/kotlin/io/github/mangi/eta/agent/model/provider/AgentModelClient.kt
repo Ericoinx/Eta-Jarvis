@@ -37,6 +37,7 @@ import io.github.mangi.eta.agent.model.AgentPromptBuilder
 import io.github.mangi.eta.agent.model.AgentToolBatchRecovery
 import io.github.mangi.eta.agent.model.AgentToolDefinition
 import io.github.mangi.eta.agent.model.AssistantScreenContextProjection
+import io.github.mangi.eta.agent.model.AgentUserContentPart
 import io.github.mangi.eta.agent.model.catalog.AgentToolCatalog
 import io.github.mangi.eta.agent.model.format.AgentTraceFormatter
 import io.github.mangi.eta.agent.model.format.CitationSource
@@ -127,6 +128,7 @@ internal object AgentModelClient {
         roleplayContext: RoleplayRunContext? = null,
         rewriteReply: Boolean = false,
         assistantScreenContext: String = "",
+        inputAudioPath: String? = null,
         extraSystemContext: String = "",
         deviceProfile: AgentDeviceProfile? = null,
         toolFilter: ((JSONArray) -> JSONArray)? = null,
@@ -184,6 +186,14 @@ internal object AgentModelClient {
             }
             add(AgentMessage.user(prompt, images))
         }.toMutableList()
+        inputAudioPath?.takeIf { it.isNotBlank() && !compactOnly && !rewriteReply }?.let { path ->
+            // Voice conversation, "Send audio directly to model": the spoken turn goes with the frame.
+            val user = messages.last() as AgentMessage.User
+            messages[messages.lastIndex] = user.copy(
+                parts = user.parts + AgentUserContentPart.Audio(path),
+                structuredContent = true,
+            )
+        }
         if (rewriteReply) {
             messages[messages.lastIndex] = AgentMessage.userText(
                 "请只改写下面这条角色回复，保持已有事实与实际工具结果，以当前角色设定改善表达。" +

@@ -22,19 +22,19 @@ internal data class UiSettleProfile(
             minWaitMs = 60L,
             firstEventWaitMs = 180L,
             quietWindowMs = 110L,
-            maxWaitMs = 480L,
+            maxWaitMs = 300L,
         )
         val SWIPE = UiSettleProfile(
             minWaitMs = 140L,
             firstEventWaitMs = 260L,
             quietWindowMs = 140L,
-            maxWaitMs = 650L,
+            maxWaitMs = 300L,
         )
         val INPUT = UiSettleProfile(
             minWaitMs = 60L,
             firstEventWaitMs = 200L,
             quietWindowMs = 100L,
-            maxWaitMs = 420L,
+            maxWaitMs = 300L,
         )
         val DEFAULT = UiSettleProfile(
             minWaitMs = 60L,

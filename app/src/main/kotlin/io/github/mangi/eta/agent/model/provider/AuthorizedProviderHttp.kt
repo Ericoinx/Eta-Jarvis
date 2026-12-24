@@ -7,6 +7,7 @@ import io.github.mangi.eta.data.repository.ProviderCredentialRepository
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.IOException
 
 /** 凭据仅在请求发送前解析；401 恢复止于响应头，不重放已经开始的模型流。 */
 internal object AuthorizedProviderHttp {
@@ -25,10 +26,15 @@ internal object AuthorizedProviderHttp {
         val httpClient = if (profile == null) client else client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
+            .retryOnConnectionFailure(true)
             .build()
         var rejectedToken: String? = null
         var refreshed = false
+        // Bounded transient retry (connection drop, 5xx, 429) before the response body is consumed;
+        // an answer that has started streaming is never replayed. Subscription (OAuth) endpoints keep
+        // their single-shot contract.
+        val maxTransientRetries = if (profile == null) NetworkRetry.BACKOFF_MS.size else 0
+        var transientRetries = 0
         while (true) {
             controller.throwIfCancelled()
             val token = profile?.let { accessToken(providerId, authMode, controller, rejectedToken) }
@@ -42,22 +48,37 @@ internal object AuthorizedProviderHttp {
                 .build()
             val call = httpClient.newCall(authorized)
             val binding = controller.register(call::cancel)
+            var retryAfterMs = -1L
             try {
                 controller.throwIfCancelled()
-                call.execute().use { response ->
+                val response = try {
+                    call.execute()
+                } catch (failure: IOException) {
                     controller.throwIfCancelled()
-                    if (profile != null && response.code == 401 && !refreshed) {
-                        rejectedToken = token
-                        refreshed = true
-                    } else {
-                        if (profile != null && response.code == 401) {
-                            val failure = AgentModelFailure.http(response.code, response.peekBody(16_384).string())
-                            if (failure.code != "HTTP_401") throw failure
-                            throw AgentModelFailure(
-                                "OAUTH_UNAUTHORIZED", false, "订阅登录已失效，请重新登录服务商账户。",
-                            )
+                    if (call.isCanceled() || transientRetries >= maxTransientRetries) throw failure
+                    retryAfterMs = NetworkRetry.BACKOFF_MS[transientRetries++]
+                    null
+                }
+                if (response != null) {
+                    response.use {
+                        controller.throwIfCancelled()
+                        if (NetworkRetry.isRetryableStatus(response.code) &&
+                            transientRetries < maxTransientRetries
+                        ) {
+                            retryAfterMs = NetworkRetry.BACKOFF_MS[transientRetries++]
+                        } else if (profile != null && response.code == 401 && !refreshed) {
+                            rejectedToken = token
+                            refreshed = true
+                        } else {
+                            if (profile != null && response.code == 401) {
+                                val failure = AgentModelFailure.http(response.code, response.peekBody(16_384).string())
+                                if (failure.code != "HTTP_401") throw failure
+                                throw AgentModelFailure(
+                                    "OAUTH_UNAUTHORIZED", false, "订阅登录已失效，请重新登录服务商账户。",
+                                )
+                            }
+                            return consume(response)
                         }
-                        return consume(response)
                     }
                 }
             } catch (failure: Throwable) {
@@ -65,6 +86,10 @@ internal object AuthorizedProviderHttp {
                 throw failure
             } finally {
                 binding.close()
+            }
+            if (retryAfterMs >= 0) {
+                controller.awaitRetryDelay(retryAfterMs)
+                controller.throwIfCancelled()
             }
         }
     }

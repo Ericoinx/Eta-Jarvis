@@ -313,6 +313,12 @@ internal object AnthropicMessagesRequest {
                         convertImageReference(part.reference)?.let {
                             add(PendingBlock(it, isTransient = isTransient))
                         }
+                    is AgentUserContentPart.Audio -> add(
+                        PendingBlock(
+                            JSONObject().put("type", "text").put("text", AgentUserContentPart.Audio.UNSUPPORTED),
+                            isTransient = isTransient,
+                        ),
+                    )
                 }
             }
         }

@@ -33,7 +33,7 @@ class EtaDatabaseMigrationTest {
                 "INSERT INTO mcp_servers (id, name, url, enabled, protocol_mode, " +
                     "authorization_type, tools_json, enabled_tool_names_json, created_at, " +
                     "sort_order, last_refreshed_at, last_protocol_version) VALUES " +
-                    "('mcp-1', 'MCP', 'http://127.0.0.1:8787/mcp', 1, 'auto', 'none', " +
+                    "('mcp-1', 'MCP', 'http://127.0.0.1:8080/mcp', 1, 'auto', 'none', " +
                     "'[]', '[]', 1, 0, 2, '2026-07-28')"
             )
         }

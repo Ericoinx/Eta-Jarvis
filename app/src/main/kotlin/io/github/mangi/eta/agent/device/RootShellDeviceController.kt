@@ -1207,7 +1207,7 @@ internal class RootShellDeviceController(
             )
         }
         if (commandOutcome == ShellActionOutcomePolicy.Outcome.SUCCEEDED) {
-            Thread.sleep(450L)
+            Thread.sleep(300L)
         }
         val afterNodes = dumpUiNodes(maxNodes)
         val inferredDelta = inferRootScrollDelta(beforeNodes, afterNodes, bounds, direction)
@@ -1364,11 +1364,12 @@ internal class RootShellDeviceController(
             accessibility.awaitUiSettle(settleAnchor, tool)
             return
         }
+        // Short bounded settle (no accessibility events to watch): at most ~300 ms after an action.
         val delayMs = when (tool) {
-            "tap", "long_press", "press_key" -> 350L
-            "swipe" -> 650L
-            "input_text" -> 500L
-            else -> 250L
+            "tap", "long_press", "press_key" -> 250L
+            "swipe" -> 300L
+            "input_text" -> 300L
+            else -> 200L
         }
         Thread.sleep(delayMs)
     }

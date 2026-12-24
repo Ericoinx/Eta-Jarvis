@@ -187,7 +187,10 @@ internal class AgentLoop(
                         lastBalancedMessageEnd = messages.size
                     }
                     val requestMessages = AssistantScreenContextProjection.project(
-                        roleplayContext?.projectMessages(messages) ?: messages.toList(),
+                        AssistantScreenContextProjection.latestScreenOnly(
+                            roleplayContext?.projectMessages(messages) ?: messages.toList(),
+                            newerToolImages = pendingToolResultImages.isNotEmpty(),
+                        ),
                     )
                     var hostedToolStartedInAttempt = false
                     var emittedBlockInAttempt = false

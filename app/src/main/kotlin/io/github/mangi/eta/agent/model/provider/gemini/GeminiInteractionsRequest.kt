@@ -211,6 +211,7 @@ internal object GeminiInteractionHistory {
         for (part in user.parts) {
             when (part) {
                 is AgentUserContentPart.Text -> converted.put(text(part.text))
+                is AgentUserContentPart.Audio -> converted.put(text(AgentUserContentPart.Audio.UNSUPPORTED))
                 is AgentUserContentPart.Image -> {
                     val url = part.reference
                     val image = JSONObject().put("type", "image")

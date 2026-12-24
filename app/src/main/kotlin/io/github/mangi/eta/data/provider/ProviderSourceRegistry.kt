@@ -25,6 +25,7 @@ internal object ProviderSourceRegistry {
         ProviderSourceTypes.SILICONFLOW,
         ProviderSourceTypes.OPENROUTER,
         ProviderSourceTypes.MISTRAL,
+        ProviderSourceTypes.KAGGLE,
     )
 
     fun normalize(sourceType: String?): String {
@@ -98,6 +99,7 @@ internal object ProviderSourceRegistry {
             BuiltinProviders.STEPFUN_ID -> ProviderSourceTypes.STEPFUN
             BuiltinProviders.SILICONFLOW_ID -> ProviderSourceTypes.SILICONFLOW
             BuiltinProviders.OPENROUTER_ID -> ProviderSourceTypes.OPENROUTER
+            BuiltinProviders.KAGGLE_ID -> ProviderSourceTypes.KAGGLE
             else -> null
         }
 
@@ -124,6 +126,7 @@ internal object ProviderSourceRegistry {
             httpUrl.host == "api.siliconflow.cn" -> ProviderSourceTypes.SILICONFLOW
             httpUrl.host == "openrouter.ai" -> ProviderSourceTypes.OPENROUTER
             httpUrl.host == "api.mistral.ai" -> ProviderSourceTypes.MISTRAL
+            httpUrl.host == "kaggle.net" || httpUrl.host.endsWith(".kaggle.net") -> ProviderSourceTypes.KAGGLE
             else -> null
         }
     }

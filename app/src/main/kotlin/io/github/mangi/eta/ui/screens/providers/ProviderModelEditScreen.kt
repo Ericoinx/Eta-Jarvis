@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import io.github.mangi.eta.agent.voice.conversation.ModelAudioInputPrefs
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -562,6 +563,32 @@ private fun ProviderModelEditContent(
                     MiuixTheme.colorScheme.onSurfaceVariantSummary
                 },
             )
+        }
+
+        if (!isNew) item(key = "voice_audio") {
+            var sendAudio by remember(provider.id, initialModel.modelId) {
+                mutableStateOf(
+                    ModelAudioInputPrefs.isEnabled(context, provider.id, initialModel.modelId),
+                )
+            }
+            SmallTitle(text = stringResource(R.string.model_section_voice))
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 8.dp),
+            ) {
+                SwitchPreference(
+                    title = stringResource(R.string.model_send_audio_direct),
+                    summary = stringResource(R.string.model_send_audio_direct_summary),
+                    checked = sendAudio,
+                    enabled = !isSaving,
+                    onCheckedChange = { enabled ->
+                        sendAudio = enabled
+                        ModelAudioInputPrefs.set(context, provider.id, initialModel.modelId, enabled)
+                    },
+                )
+            }
         }
 
         item(key = "thinking") {

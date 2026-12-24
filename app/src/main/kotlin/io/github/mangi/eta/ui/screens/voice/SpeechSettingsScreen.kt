@@ -103,6 +103,13 @@ internal fun SpeechSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> 
                         enabled = current.voiceConversationMode,
                         onCheckedChange = { save(current.copy(voiceScreenStream = it)) },
                     )
+                    SwitchPreference(
+                        title = stringResource(R.string.speech_conversation_streaming_speech),
+                        summary = stringResource(R.string.speech_conversation_streaming_speech_summary),
+                        checked = current.voiceStreamingSpeech,
+                        enabled = current.voiceConversationMode,
+                        onCheckedChange = { save(current.copy(voiceStreamingSpeech = it)) },
+                    )
                 }
                 SpeechNote(stringResource(R.string.speech_conversation_note))
             }

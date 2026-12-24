@@ -127,6 +127,9 @@ internal object AgentConversationCodec {
                                 JSONObject().put("type", "text").put("text", part.text),
                             )
                             is AgentUserContentPart.Image -> omittedImage = true
+                            is AgentUserContentPart.Audio -> contentArray.put(
+                                JSONObject().put("type", "text").put("text", AgentUserContentPart.Audio.PLACEHOLDER),
+                            )
                         }
                     }
                     if (omittedImage) {

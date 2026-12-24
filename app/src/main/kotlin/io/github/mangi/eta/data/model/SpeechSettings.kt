@@ -237,14 +237,17 @@ data class SpeechSettings(
     val voiceSystemTtsFallback: Boolean = true,
     /** Keep a live MediaProjection screen stream (about 20 fps) while a voice conversation runs. */
     val voiceScreenStream: Boolean = true,
+    /**
+     * Voice conversation: speak the reply sentence by sentence with Android TextToSpeech while it
+     * streams in, instead of waiting for the whole answer.
+     */
+    val voiceStreamingSpeech: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_AUTO_SEND_SILENCE_MS = 2_000
         val AUTO_SEND_SILENCE_OPTIONS = listOf(1_000, 1_500, 2_000, 3_000, 0)
-        /** Voice conversations always need an end-of-speech pause, even when auto-send is off. */
-        const val CONVERSATION_FALLBACK_SILENCE_MS = 1_500
-        /** Shortest end-of-speech pause a voice conversation uses, so mid-sentence pauses do not cut it. */
-        const val CONVERSATION_MIN_SILENCE_MS = 1_300
+        /** End-of-speech silence for a hands-free voice conversation turn. */
+        const val CONVERSATION_SILENCE_MS = 700
     }
 }
 

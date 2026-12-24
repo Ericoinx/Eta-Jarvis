@@ -2,12 +2,14 @@ package io.github.mangi.eta.agent.voice.audio
 
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.model.provider.AgentHttpClient
+import io.github.mangi.eta.agent.model.provider.NetworkRetry
 import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.data.model.DoubaoSpeechConfig
 import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -19,8 +21,9 @@ import org.json.JSONObject
 
 internal object SpeechHttp {
     val client = AgentHttpClient.client.newBuilder()
-        .retryOnConnectionFailure(false)
-        .followRedirects(false)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     fun jsonRequest(url: String, apiKey: String, body: JSONObject): Request.Builder = Request.Builder()
@@ -38,23 +41,55 @@ internal object SpeechHttp {
         JSONObject(source.readUtf8())
     }
 
-    /** 消费响应的整个周期都在取消回调保护内，避免只取消建连却遗留阻塞读。 */
+    /**
+     * 消费响应的整个周期都在取消回调保护内，避免只取消建连却遗留阻塞读。
+     * A connection failure, HTTP 5xx or 429 before the body is consumed is retried with backoff
+     * ([NetworkRetry.BACKOFF_MS]: 300 ms, 800 ms, 2 s), so a short network drop does not end a turn.
+     */
     suspend fun <T> read(
         request: Request,
         onErrorResponse: ((status: Int, body: String) -> SpeechFailure?)? = null,
+        consume: (Response) -> T,
+    ): T {
+        val backoff = NetworkRetry.BACKOFF_MS
+        var attempt = 0
+        while (true) {
+            try {
+                return readOnce(request, retryStatus = attempt < backoff.size, onErrorResponse, consume)
+            } catch (retry: RetryableStatus) {
+                delay(backoff[attempt++])
+            } catch (dropped: ConnectionFailure) {
+                // Only a failure before any response is retried; a body that started is never replayed.
+                if (attempt >= backoff.size) throw dropped.cause
+                delay(backoff[attempt++])
+            }
+        }
+    }
+
+    private class RetryableStatus(val status: Int) : Exception("HTTP $status")
+
+    private class ConnectionFailure(override val cause: IOException) : Exception(cause)
+
+    private suspend fun <T> readOnce(
+        request: Request,
+        retryStatus: Boolean,
+        onErrorResponse: ((status: Int, body: String) -> SpeechFailure?)?,
         consume: (Response) -> T,
     ): T = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(e)
+                if (continuation.isActive) continuation.resumeWithException(ConnectionFailure(e))
             }
 
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val result = response.use {
                         if (!continuation.isActive) return
+                        if (retryStatus && NetworkRetry.isRetryableStatus(response.code)) {
+                            throw RetryableStatus(response.code)
+                        }
                         if (response.code !in 200..299) {
                             val customError = onErrorResponse?.invoke(response.code, readErrorBodySnippet(response))
                             if (customError != null) throw customError

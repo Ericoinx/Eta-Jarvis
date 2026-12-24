@@ -293,6 +293,8 @@
     <string name="speech_conversation_system_tts_summary">Speak replies with Android\'s text-to-speech when no speech service is set or it fails</string>
     <string name="speech_conversation_screen_stream">Live screen stream</string>
     <string name="speech_conversation_screen_stream_summary">While a conversation runs, Eta keeps a live view of the screen (about 20 fps, Android screen capture) so it can look, act and check results quickly. Android asks for permission when a conversation starts</string>
+    <string name="speech_conversation_streaming_speech">Speak while the reply streams</string>
+    <string name="speech_conversation_streaming_speech_summary">Read the reply aloud sentence by sentence with Android text-to-speech as it arrives, instead of waiting for the whole answer</string>
     <string name="speech_conversation_note">Pauses never end the conversation. To end it, tap the cursor while it is listening, say a stop phrase, or use End conversation in the notification. Tap the cursor while Eta is thinking or speaking to interrupt; long-press it to open the text panel. Turning the screen off also ends it.</string>
     <string name="voice_conversation_notification_title">Eta voice conversation</string>
     <string name="voice_conversation_notification_text">Listening for your next request. Tap the cursor or say \"stop\" to end.</string>
@@ -311,4 +313,8 @@
     <string name="screen_stream_stop">Stop viewing</string>
     <string name="tool_watch_screen">Watch live screen</string>
     <string name="tool_watch_screen_description">Look at the live screen stream (about 20 fps): the current frame, or wait until the screen changes or settles to check an action\'s result.</string>
+    <string name="model_send_audio_direct">Send audio directly to model</string>
+    <string name="model_send_audio_direct_summary">Voice conversation: your recorded speech goes to this model with the screen in one request (OpenAI-style input_audio). Off: speech is recognized on the device first</string>
+    <string name="model_section_voice">Voice</string>
+    <string name="kaggle_direct_token_hint">Kaggle API token (KGAT_…). Stored encrypted on this device; the app mints short-lived proxy tokens from it.</string>
 </resources>

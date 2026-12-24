@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.currentCoroutineContext
 import io.github.mangi.eta.agent.voice.ui.EtaSpeechPhase
 import io.github.mangi.eta.agent.voice.audio.SpeechAudioCapture
 import io.github.mangi.eta.agent.voice.audio.SpeechAudioLease
@@ -73,6 +74,15 @@ internal class SpeechInputController(
     private val onHoldResult: ((String) -> Unit)? = null,
     /** True while the continuous voice conversation owns this controller. */
     private val conversation: () -> Boolean = { false },
+    /**
+     * Voice conversation only: true when the selected model takes the recorded audio directly
+     * ("Send audio directly to model"); the turn then goes to [onAudio] without transcription.
+     */
+    private val conversationAudioDirect: (suspend () -> Boolean)? = null,
+    private val onAudio: ((ByteArray) -> Unit)? = null,
+    private val recognizeOnDevice: suspend (
+        Context, String, () -> Unit, (Float) -> Unit, () -> Unit, (String) -> Unit,
+    ) -> String = OnDeviceSpeechRecognition::recognize,
     private val onResult: (String) -> Unit,
 ) {
     private val mutableState = MutableStateFlow(SpeechInputState())
@@ -101,15 +111,19 @@ internal class SpeechInputController(
                 val rawConfig = settings ?: loadSettings()
                 if (!rawConfig.recognitionEnabled) return@launch
                 lease = SpeechAudioLease(context) { cancel() }.also { it.acquire(playback = false) }
+                if (automaticEndpoint && !holdToTalk && onAudio != null && conversation()) {
+                    // Hands-free conversation: never record-then-upload for transcription. Either the
+                    // audio goes to the model in one step, or on-device recognition gives the text.
+                    runConversationTurn(session, rawConfig)
+                    return@launch
+                }
                 val rawSecrets = credentials ?: loadCredentials()
                 val (config, secrets) = SpeechSettingsRepository.resolveDeepSeekFallback(rawConfig, rawSecrets)
                 validateSpeechSettings(config, secrets, synthesis = false)
                 val conversationMode = conversation()
                 val endpointSilenceMs = when {
                     !automaticEndpoint || holdToTalk -> 0
-                    conversationMode && config.autoSendSilenceMs <= 0 -> SpeechSettings.CONVERSATION_FALLBACK_SILENCE_MS
-                    // Natural mid-sentence pauses (e.g. in Persian) must not cut the utterance.
-                    conversationMode -> maxOf(config.autoSendSilenceMs, SpeechSettings.CONVERSATION_MIN_SILENCE_MS)
+                    conversationMode -> SpeechSettings.CONVERSATION_SILENCE_MS
                     else -> config.autoSendSilenceMs
                 }
                 val audio = createRecorder()
@@ -244,6 +258,92 @@ internal class SpeechInputController(
             } finally {
                 if (generation == session) cancel()
             }
+        }
+    }
+
+    private fun post(session: Long, transform: (SpeechInputState) -> SpeechInputState) {
+        scope.launch(Dispatchers.Main.immediate) {
+            if (generation == session) mutableState.value = transform(mutableState.value)
+        }
+    }
+
+    private fun listeningState(state: SpeechInputState) = state.copy(
+        phase = EtaSpeechPhase.LISTENING,
+        progress = AppStrings.get(R.string.voice_i18n_progress_listening_tap_done, "正在聆听，点击完成结束"),
+    )
+
+    private fun recognizingState(state: SpeechInputState) = state.copy(
+        phase = EtaSpeechPhase.RECOGNIZING,
+        level = 0f,
+        progress = AppStrings.get(R.string.voice_i18n_progress_recognizing, "正在识别"),
+    )
+
+    /** One hands-free turn: direct audio to the model, or on-device speech recognition. */
+    private suspend fun runConversationTurn(session: Long, config: SpeechSettings) {
+        val direct = runCatching { conversationAudioDirect?.invoke() == true }.getOrDefault(false)
+        AndroidAgentLogger.info("Eta voice conversation turn input=${if (direct) "direct_audio" else "on_device_stt"}")
+        if (direct) {
+            val audio = createRecorder()
+            recorder = audio
+            val wav = coroutineScope {
+                beforeCapture()
+                capturing = true
+                val recording = launch {
+                    try {
+                        audio.record(
+                            onReady = { post(session, ::listeningState) },
+                            onLevel = { level -> post(session) { it.copy(level = level) } },
+                        )
+                    } finally {
+                        if (generation == session) releaseCapture()
+                    }
+                    post(session, ::recognizingState)
+                }
+                try {
+                    withTimeout(65_000) {
+                        collectEndpointedSpeech(
+                            frames = audio.frames,
+                            vad = VoiceActivityDetector(
+                                endSilenceMs = SpeechSettings.CONVERSATION_SILENCE_MS,
+                                noSpeechTimeoutMs = CONVERSATION_NO_SPEECH_RESTART_MS,
+                            ),
+                            onEndpoint = { audio.finish() },
+                        )
+                    }
+                } finally {
+                    audio.cancel()
+                    recording.cancel()
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (generation != session) throw CancellationException("Speech session replaced")
+            cancel()
+            onAudio?.invoke(wav)
+            return
+        }
+        beforeCapture()
+        capturing = true
+        val text = try {
+            recognizeOnDevice(
+                context,
+                config.language,
+                { post(session, ::listeningState) },
+                { level -> post(session) { it.copy(level = level) } },
+                { post(session, ::recognizingState) },
+                { preview -> post(session) { it.copy(preview = preview) } },
+            )
+        } finally {
+            if (generation == session) releaseCapture()
+        }
+        if (text.isBlank()) {
+            throw SpeechFailure(
+                SpeechErrorCode.NO_SPEECH,
+                AppStrings.get(R.string.voice_i18n_no_speech_recognized, "没有识别到语音，请重试"),
+            )
+        }
+        if (generation == session) {
+            cancel()
+            onResult(text)
         }
     }
 

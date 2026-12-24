@@ -105,6 +105,11 @@ import io.github.mangi.eta.agent.voice.conversation.VoiceConversationState
 import io.github.mangi.eta.agent.voice.conversation.VoiceEarcons
 import io.github.mangi.eta.agent.voice.conversation.VoiceStage
 import io.github.mangi.eta.agent.voice.conversation.VoiceStopPhrases
+import io.github.mangi.eta.agent.voice.conversation.ModelAudioInputPrefs
+import io.github.mangi.eta.agent.voice.conversation.SentenceSplitter
+import io.github.mangi.eta.agent.voice.conversation.StreamingSentenceSpeaker
+import io.github.mangi.eta.agent.voice.conversation.VoiceHistory
+import io.github.mangi.eta.agent.voice.conversation.VoiceTurnAudio
 import io.github.mangi.eta.agent.voice.cursor.EtaFloatingCursor
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.media.AgentImageCodec
@@ -148,6 +153,14 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             beforeCapture = speechForeground::recording,
             afterCapture = speechForeground::stop,
             conversation = { conversationActive && !conversationPanelOpen },
+            conversationAudioDirect = {
+                val config = withContext(Dispatchers.IO) { AgentModelClient.loadConfig() }
+                ModelAudioInputPrefs.sendsAudio(this, config)
+            },
+            onAudio = { wav ->
+                speechState = EtaSpeechState()
+                if (conversationActive && !conversationPanelOpen) onConversationAudio(wav)
+            },
             createRecorder = { DebugVoiceInput.recorderOrNull(this) ?: SpeechRecorder() },
             onResult = { text ->
                 speechState = EtaSpeechState()
@@ -184,6 +197,11 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
     private val earcons by lazy { VoiceEarcons() }
     private val systemSpeech by lazy { SystemSpeechFallback(this) }
+    /** Speaks the reply sentence by sentence while it streams (voice conversation). */
+    private val streamSpeaker by lazy { StreamingSentenceSpeaker(this) }
+    private val streamSplitter = SentenceSplitter()
+    /** Run whose reply is being spoken while it streams; null when streaming speech is off. */
+    private var streamSpeechRunId: String? = null
     private val conversationKey = "eta_assistant_${UUID.randomUUID()}"
     private var conversationHistory = emptyList<AgentModelClient.ConversationMessage>()
 
@@ -526,6 +544,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         stopRunForConversation()
         playback.cancelSilently()
         systemSpeech.stop()
+        stopStreamingSpeech()
         speechInput.cancel()
         consecutiveSpeechFailures = 0
         AndroidAgentLogger.info("Eta voice conversation rewake")
@@ -545,6 +564,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         if (activeRunId != null) return
         playback.cancelSilently()
         systemSpeech.stop()
+        stopStreamingSpeech()
         expectingSpeech = true
         setConversationStage(VoiceStage.LISTENING)
         val earcon = !quiet && speechSettings?.voiceEarcons != false
@@ -675,6 +695,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             return
         }
         val content = result.content.trim()
+        if (result.ok && finishStreamingSpeech(content)) return
         if (result.ok && content.isNotEmpty()) {
             speakConversationReply(messageId, content)
             return
@@ -725,6 +746,103 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         }
     }
 
+    /** Barge-in for the streaming speech: silences it and forgets the rest of the reply. */
+    private fun stopStreamingSpeech() {
+        streamSpeechRunId = null
+        streamSplitter.reset()
+        if (streamSpeakerCreated) streamSpeaker.stop()
+    }
+
+    private var streamSpeakerCreated = false
+
+    /** Starts streaming speech for a conversation run when it is on and the screen is on. */
+    private fun beginStreamingSpeech(runId: String) {
+        val settings = speechSettings
+        val interactive = getSystemService(PowerManager::class.java).isInteractive
+        if (settings?.voiceStreamingSpeech == false || !interactive) {
+            streamSpeechRunId = null
+            return
+        }
+        streamSpeakerCreated = true
+        if (streamSpeaker.unavailable) {
+            streamSpeechRunId = null
+            return
+        }
+        streamSplitter.reset()
+        streamSpeaker.begin()
+        streamSpeechRunId = runId
+    }
+
+    /** Streamed reply text: queue every completed sentence (QUEUE_ADD) right away. */
+    private fun onStreamedReplyText(runId: String, delta: String) {
+        if (streamSpeechRunId != runId || delta.isEmpty()) return
+        streamSplitter.append(delta).forEach(::enqueueSpokenSentence)
+    }
+
+    /** Text before a tool call or a new block is a finished thought: speak what is left of it. */
+    private fun flushStreamedSentence(runId: String) {
+        if (streamSpeechRunId != runId) return
+        streamSplitter.flush()?.let(::enqueueSpokenSentence)
+    }
+
+    private fun enqueueSpokenSentence(sentence: String) {
+        val readable = SpeechText.readable(sentence).trim()
+        if (readable.isNotEmpty()) streamSpeaker.enqueue(readable)
+    }
+
+    /**
+     * End of a run whose reply was spoken while streaming: speak the rest, then listen again once the
+     * queue is empty. False when streaming speech did not run (the full-reply path speaks instead).
+     */
+    private fun finishStreamingSpeech(content: String): Boolean {
+        val runId = streamSpeechRunId ?: return false
+        if (streamSpeaker.unavailable) {
+            stopStreamingSpeech()
+            return false
+        }
+        flushStreamedSentence(runId)
+        if (!streamSpeaker.startedSpeaking) {
+            // Nothing streamed (for example a provider that returns the reply at once).
+            if (content.isBlank()) {
+                stopStreamingSpeech()
+                return false
+            }
+            val splitter = SentenceSplitter()
+            splitter.append(content).forEach(::enqueueSpokenSentence)
+            splitter.flush()?.let(::enqueueSpokenSentence)
+        }
+        streamSpeechRunId = null
+        setConversationStage(VoiceStage.SPEAKING)
+        cursor.caption(SpeechText.readable(content).take(180), 6_000L)
+        streamSpeaker.whenIdle { _ ->
+            if (conversationActive && !conversationPanelOpen && conversationStage == VoiceStage.SPEAKING) {
+                startConversationListening(quiet = false)
+            }
+        }
+        return true
+    }
+
+    /** "Send audio directly to model": the recorded turn goes with the live frame in one request. */
+    private fun onConversationAudio(wav: ByteArray) {
+        AndroidAgentLogger.info("Eta voice conversation audio turn bytes=${wav.size}")
+        expectingSpeech = false
+        consecutiveSpeechFailures = 0
+        silentRestarts = 0
+        val path = runCatching { VoiceTurnAudio.write(this, wav) }.getOrElse { failure ->
+            AndroidAgentLogger.warn("Eta voice conversation audio turn could not be stored: ${failure.javaClass.simpleName}")
+            startConversationListening(quiet = true)
+            return
+        }
+        if (speechSettings?.voiceEarcons != false) earcons.accepted()
+        cursor.caption("\uD83C\uDF99", 1_500L)
+        setConversationStage(VoiceStage.THINKING)
+        submitPromptInternal(VOICE_AUDIO_PROMPT, fromSpeech = true, inputAudioPath = path)
+        if (activeRunId == null) {
+            VoiceTurnAudio.delete(path)
+            startConversationListening(quiet = true)
+        }
+    }
+
     private fun onCursorTap() {
         if (!conversationActive) return
         if (conversationPanelOpen) {
@@ -736,6 +854,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 AndroidAgentLogger.info("Eta voice conversation: tap interrupted speech")
                 playback.cancelSilently()
                 systemSpeech.stop()
+                stopStreamingSpeech()
                 startConversationListening(quiet = false)
             }
             VoiceStage.THINKING -> {
@@ -751,6 +870,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     }
 
     private fun stopRunForConversation() {
+        stopStreamingSpeech()
         val runId = activeRunId ?: return
         flushPendingDelta(runId)
         activeRunId = null
@@ -776,6 +896,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         speechInput.cancel()
         playback.cancelSilently()
         systemSpeech.stop()
+        stopStreamingSpeech()
         conversationPanelOpen = true
         setConversationStage(VoiceStage.PAUSED)
         cursor.caption(null)
@@ -816,6 +937,9 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         speechInput.cancel()
         playback.cancelSilently()
         systemSpeech.release()
+        stopStreamingSpeech()
+        if (streamSpeakerCreated) streamSpeaker.release()
+        VoiceTurnAudio.clear(this)
         if (playEarcon && speechSettings?.voiceEarcons != false) earcons.ended()
         conversationStage = VoiceStage.IDLE
         VoiceConversationState.end()
@@ -936,7 +1060,6 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         var source = "none"
         var bitmap: android.graphics.Bitmap? = null
         var frameStamp: String? = null
-        var earlier: AgentModelClient.ModelImage? = null
         if (ScreenFrameHub.running) {
             val clean = ScreenFrameHub.cleanBitmap(LIVE_FRAME_TIMEOUT_MS)
             bitmap = clean?.second
@@ -945,12 +1068,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 val stats = ScreenFrameHub.stats.value
                 frameStamp = "frame_id=${clean.first.sequence}, ${clean.first.width}x${clean.first.height}, " +
                     "age ${SystemClock.uptimeMillis() - clean.first.uptimeMs} ms, stream ${stats.fps.roundToInt()} fps"
-                val start = listenFrame
-                if (start != null && ScreenFrameMath.changed(start.first, clean.first.signature) && !start.second.isRecycled) {
-                    earlier = runCatching {
-                        AgentImageCodec.fromLiveScreenBitmap(start.second, source = "assistant_live_screen_earlier")
-                    }.getOrNull()
-                }
+                // Only the newest frame is sent; the frame from when the user started speaking is not.
             }
         }
         val service = AgentAccessibilityService.current()
@@ -973,13 +1091,10 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             if (!foreground.isNullOrBlank()) appendLine("Foreground app: $foreground")
             appendLine(if (image != null) "A screenshot of the current screen is attached." else "No screenshot was available.")
             if (frameStamp != null) appendLine("Live frame: $frameStamp.")
-            if (earlier != null && image != null) {
-                appendLine("The screen changed while the user spoke: the first image is the screen when they started, the last image is now.")
-            }
             appendLine(VOICE_TURN_SCREEN_RULE)
             append("The user is speaking; keep spoken replies short and natural.")
         }
-        return EtaAssistantScreenContext.Snapshot(text, image, extraImages = listOfNotNull(earlier.takeIf { image != null }))
+        return EtaAssistantScreenContext.Snapshot(text, image)
     }
 
     private fun showWindow() {
@@ -1141,7 +1256,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
 
     private fun submitPrompt(prompt: String) = submitPromptInternal(prompt, fromSpeech = false)
 
-    private fun submitPromptInternal(prompt: String, fromSpeech: Boolean) {
+    private fun submitPromptInternal(prompt: String, fromSpeech: Boolean, inputAudioPath: String? = null) {
         val normalized = prompt.trim()
         if (normalized.isBlank() || activeRunId != null) return
         entryInputPending = false
@@ -1157,6 +1272,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         inputText.clearText()
         activeRunId = UUID.randomUUID().toString()
         val runId = activeRunId ?: return
+        if (conversationTurn) beginStreamingSpeech(runId)
         uiState = uiState.copy(
             phase = EtaVoicePhase.PROCESSING,
             messages = uiState.messages + UserMessageUi(
@@ -1172,7 +1288,8 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             } else {
                 capture?.snapshot() ?: EtaAssistantScreenContext.Snapshot()
             }
-            val runImages = screen.extraImages + listOfNotNull(screen.image)
+            // Only the newest compressed frame goes with a voice turn; older ones stay out.
+            val runImages = if (conversationTurn) listOfNotNull(screen.image) else screen.extraImages + listOfNotNull(screen.image)
             val config = AgentModelClient.loadConfig()
             val payload = AgentExternalArchivePayload(
                 userText = normalized,
@@ -1186,7 +1303,8 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                     assistantScreenContext = screen.text,
                     config = config,
                     images = runImages,
-                    history = conversationHistory,
+                    history = if (conversationTurn) VoiceHistory.textOnly(conversationHistory) else conversationHistory,
+                    inputAudioPath = inputAudioPath.orEmpty(),
                     modelSessionId = conversationKey,
                     handoff = AgentRuntimeWire.EntryHandoff(
                         id = "$conversationKey:$runId",
@@ -1197,6 +1315,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 ),
                 onEvent = { event -> handleRuntimeEvent(runId, event) },
             )
+            VoiceTurnAudio.delete(inputAudioPath)
             val result = (outcome as? AgentRuntimeClient.RunOutcome.Completed)?.result
                 ?: return@launch
             val shouldStopAfterResult = withContext(Dispatchers.Main.immediate) {
@@ -1210,6 +1329,8 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                     conversationHistory = conversationHistory +
                         AgentModelClient.buildUserHistoryMessage(normalized, runImages) + result.transcript
                 }
+                // Earlier voice turns keep their text only: no screenshot is ever sent twice.
+                if (conversationTurn) conversationHistory = VoiceHistory.textOnly(conversationHistory)
                 if (result.ok) {
                     uiState = uiState.copy(
                         phase = EtaVoicePhase.READY,
@@ -1257,6 +1378,16 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
             }
             if (conversationActive && !conversationPanelOpen && event is AgentEvent.ToolStarted) {
                 cursor.caption(toolDisplayName(resources, event.name), 2_500L)
+            }
+            if (conversationActive && !conversationPanelOpen) {
+                when {
+                    event is AgentEvent.AssistantBlockDelta && event.kind == AgentEvent.AssistantBlockKind.TEXT ->
+                        onStreamedReplyText(runId, event.delta)
+                    event is AgentEvent.ToolStarted -> flushStreamedSentence(runId)
+                    event is AgentEvent.AssistantBlockStart && event.kind == AgentEvent.AssistantBlockKind.TEXT ->
+                        flushStreamedSentence(runId)
+                    else -> Unit
+                }
             }
             if (event is AgentEvent.AssistantBlockDelta) {
                 if (event.kind == AgentEvent.AssistantBlockKind.TOOL_CALL || event.delta.isEmpty()) return@launch
@@ -1587,11 +1718,15 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
         private const val FOREGROUND_DISMISS_TIMEOUT_MS = 2_000L
         private const val EARCON_GAP_MS = 180L
         private const val QUICK_NO_SPEECH_MS = 1_500L
-        private const val QUICK_NO_SPEECH_BACKOFF_MS = 1_200L
-        private const val INTERRUPTION_RECHECK_MS = 600L
+        private const val QUICK_NO_SPEECH_BACKOFF_MS = 400L
+        private const val INTERRUPTION_RECHECK_MS = 300L
         private const val MAX_SILENT_RESTARTS = 6
         private const val MAX_SPEECH_FAILURES = 3
-        private const val SPEECH_RETRY_DELAY_MS = 1_500L
+        private const val SPEECH_RETRY_DELAY_MS = 300L
+        /** Prompt text of a voice turn sent as audio; the audio part carries what the user said. */
+        private const val VOICE_AUDIO_PROMPT =
+            "[voice message] The user's spoken request is the attached audio. Understand it and act on it; " +
+                "reply in the language the user spoke."
         private const val LIVE_FRAME_TIMEOUT_MS = 700L
         private const val STREAM_STATUS_WAIT_MS = 12_000L
         /** Voice-turn rule: the attached frame is the live screen; act on it instead of searching. */

@@ -140,6 +140,10 @@ internal object AgentMessageTransforms {
                                             previousWasPlaceholder = true
                                         }
                                     }
+                                    is AgentUserContentPart.Audio -> {
+                                        add(part)
+                                        previousWasPlaceholder = false
+                                    }
                                     is AgentUserContentPart.Text -> {
                                         add(part)
                                         previousWasPlaceholder = part.text == NON_VISION_USER_IMAGE_PLACEHOLDER
